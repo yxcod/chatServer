@@ -282,6 +282,82 @@ void GroupResourceController::cover(const drogon::HttpRequestPtr& req,
     catch (...) { callback(reply(500, "Cover download failed", drogon::k500InternalServerError)); }
 }
 
+void GroupResourceController::uploadCover(const drogon::HttpRequestPtr& req,
+    std::function<void(const drogon::HttpResponsePtr&)>&& callback)
+{
+    const auto resourceId = uintValue(req->getParameter("resourceId"));
+    const auto userName = req->getParameter("userName");
+    try
+    {
+        auto resource = GroupResourceDao().get(resourceId);
+        if (!resource || resource->getMimeType().rfind("video/", 0) != 0)
+        {
+            callback(reply(404, "Video resource not found", drogon::k404NotFound)); return;
+        }
+        const auto role = GroupMemberDao().getActiveMemberRole(
+            resource->getGroupId(), userName);
+        if (!role || (userName != resource->getUploaderId() && *role < 1))
+        {
+            callback(reply(403, "No permission to upload cover",
+                drogon::k403Forbidden)); return;
+        }
+
+        drogon::MultiPartParser parser;
+        if (parser.parse(req) != 0 || parser.getFiles().size() != 1)
+        {
+            callback(reply(400, "Exactly one JPEG cover is required",
+                drogon::k400BadRequest)); return;
+        }
+        const auto& cover = parser.getFiles().front();
+        if (cover.fileLength() == 0 || cover.fileLength() > kMaxCoverBytes)
+        {
+            callback(reply(413, "Video cover exceeds 2MB",
+                drogon::k413RequestEntityTooLarge)); return;
+        }
+        if (photoMime(cover.fileContent()) != "image/jpeg")
+        {
+            callback(reply(415, "Video cover must be JPEG",
+                drogon::k415UnsupportedMediaType)); return;
+        }
+
+        const auto now = Logger::GetInstance().getcurrentTime();
+        const auto storedName = std::to_string(now) + "_" +
+            std::to_string(sequence.fetch_add(1)) + ".cover.jpg";
+        const auto directory = kResourceRoot /
+            std::to_string(resource->getGroupId());
+        const auto target = directory / storedName;
+        const auto temporary = target.string() + ".uploading";
+        std::filesystem::create_directories(directory);
+        if (cover.saveAs(temporary) != 0)
+            throw std::runtime_error("cover save failed");
+        std::filesystem::rename(temporary, target);
+        if (!GroupResourceDao().updateCover(resourceId, storedName))
+        {
+            std::error_code ignored;
+            std::filesystem::remove(target, ignored);
+            throw std::runtime_error("cover database update failed");
+        }
+        const auto previousCover = resource->getCoverStoredName();
+        resource->setCoverStoredName(storedName);
+        if (!previousCover.empty() && previousCover != storedName)
+        {
+            std::error_code ignored;
+            std::filesystem::remove(directory / previousCover, ignored);
+        }
+        Json::Value value;
+        value["code"] = 100;
+        value["data"] = toJson(*resource, userName, *role >= 1);
+        callback(drogon::HttpResponse::newHttpJsonResponse(value));
+    }
+    catch (const std::exception& error)
+    {
+        Logger::GetInstance().error(
+            std::string("group resource cover upload failed: ") + error.what());
+        callback(reply(500, "Cover upload failed",
+            drogon::k500InternalServerError));
+    }
+}
+
 void GroupResourceController::remove(const drogon::HttpRequestPtr& req,
     std::function<void(const drogon::HttpResponsePtr&)>&& callback)
 {

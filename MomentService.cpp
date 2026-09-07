@@ -269,6 +269,7 @@ Json::Value MomentService::publish(const std::string& userName,
         return response(101, "Invalid client request id");
     }
     std::vector<MomentMediaModel> media;
+    const Json::Value mediaThumbnails = request["mediaThumbnails"];
     if (mediaUrls.isArray())
     {
         if (mediaUrls.size() > 9)
@@ -283,7 +284,9 @@ Json::Value MomentService::publish(const std::string& userName,
                 : mediaValue.asString();
             const std::string thumbnailUrl = mediaValue.isObject()
                 ? mediaValue.get("thumbnailUrl", "").asString()
-                : std::string();
+                : (mediaThumbnails.isObject() && mediaThumbnails.isMember(url)
+                    ? mediaThumbnails[url].asString()
+                    : std::string());
             if (url.empty() || url.size() > 1024)
             {
                 return response(101, "Invalid media URL");

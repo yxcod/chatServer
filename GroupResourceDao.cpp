@@ -79,6 +79,19 @@ std::optional<GroupResourceModel> GroupResourceDao::get(std::uint64_t resourceId
     return readResource(*result);
 }
 
+bool GroupResourceDao::updateCover(
+    std::uint64_t resourceId,
+    const std::string& coverStoredName) const
+{
+    auto connection = DatabaseConnectionPool::instance().acquire();
+    std::unique_ptr<sql::PreparedStatement> statement(connection->prepareStatement(
+        "UPDATE groupResource SET coverStoredName = ? "
+        "WHERE resourceId = ? AND isDeleted = 0"));
+    statement->setString(1, coverStoredName);
+    statement->setUInt64(2, resourceId);
+    return statement->executeUpdate() > 0;
+}
+
 bool GroupResourceDao::markDeleted(std::uint64_t resourceId,
                                    const std::string& deletedBy,
                                    std::uint64_t deletedAt) const

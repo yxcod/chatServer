@@ -14,6 +14,8 @@ public:
     std::vector<GroupResourceModel> list(std::uint64_t groupId,
                                          std::uint8_t resourceType) const;
     std::optional<GroupResourceModel> get(std::uint64_t resourceId) const;
+    bool updateCover(std::uint64_t resourceId,
+                     const std::string& coverStoredName) const;
     bool markDeleted(std::uint64_t resourceId,
                      const std::string& deletedBy,
                      std::uint64_t deletedAt) const;
