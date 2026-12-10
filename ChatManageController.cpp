@@ -1,5 +1,7 @@
 #include "ChatManageController.h"
 #include "FriendRelationDao.h"
+#include "GameRoomService.h"
+#include <drogon/utils/Utilities.h>
 #include "HeartbeatManager.h"
 #include "JPushService.h"
 #include "GroupChatDao.h"
@@ -608,6 +610,15 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
     }
 
     const std::string msgType = jsonMsg["type"].asString();
+
+    if (msgType == "gameRoom")
+    {
+        const auto result = handleGameRoom(connectedUserName(conn), jsonMsg,
+            [] { return drogon::utils::getUuid(); });
+        conn->send(jsonString(result.reply));
+        if (!result.recipients.empty()) sendToUsers(result.recipients, result.update);
+        return;
+    }
 
     // 心跳处理
     if (msgType == "ping")
