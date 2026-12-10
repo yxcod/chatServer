@@ -1,6 +1,5 @@
 #include "GameRoomService.h"
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <mutex>
 #include <unordered_map>
@@ -8,7 +7,7 @@
 
 namespace {
 using Clock = std::chrono::steady_clock;
-struct Seat { std::string user; bool ready = false; };
+struct Seat { std::string user; bool ready = false; bool supportsUndo = false; };
 
 struct Rules {
     int seats;
@@ -21,12 +20,13 @@ std::string gomoku(Json::Value& state, int seat, const Json::Value& input, bool&
     if (static_cast<int>(moves.size() % 2) != seat) return "turn";
     if (input["kind"] != "place" || !input["x"].isInt() || !input["y"].isInt()) return "invalid";
     const int x = input["x"].asInt(), y = input["y"].asInt();
-    auto inside = [](int a, int b) { return a >= 0 && b >= 0 && a < 15 && b < 15; };
+    const int size = state.get("size", 15).asInt();
+    auto inside = [size](int a, int b) { return a >= 0 && b >= 0 && a < size && b < size; };
     if (!inside(x,y)) return "invalid";
-    std::array<int,225> board{};
+    std::vector<int> board(size * size);
     for (Json::ArrayIndex i = 0; i < moves.size(); ++i)
-        board[moves[i]["y"].asInt()*15 + moves[i]["x"].asInt()] = 1 + i % 2;
-    if (board[y*15+x]) return "occupied";
+        board[moves[i]["y"].asInt()*size + moves[i]["x"].asInt()] = 1 + i % 2;
+    if (board[y*size+x]) return "occupied";
     Json::Value move;
     move["x"] = x;
     move["y"] = y;
@@ -35,7 +35,7 @@ std::string gomoku(Json::Value& state, int seat, const Json::Value& input, bool&
         int count = 1;
         for (int sign : {-1,1}) {
             int a = x + sign*d.first, b = y + sign*d.second;
-            while (inside(a,b) && board[b*15+a] == seat+1) {
+            while (inside(a,b) && board[b*size+a] == seat+1) {
                 ++count;
                 a += sign*d.first;
                 b += sign*d.second;
@@ -60,6 +60,10 @@ struct Room {
     Json::Value chat{Json::arrayValue};
     Clock::time_point touched = Clock::now();
 
+    Clock::time_point turnStart;
+    Json::Int64 elapsed() const {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-turnStart).count();
+    }
     bool active() const { return phase == "waiting" || phase == "playing"; }
     Json::Value snapshot(bool detail) const {
         Json::Value out;
@@ -78,6 +82,10 @@ struct Room {
                 out["players"].append(p);
             }
             out["state"] = state;
+            if (game == "gomoku" && phase == "playing") {
+                out["state"]["elapsedMs"] = state.isMember("undo") ?
+                    state["undo"]["pausedMs"] : Json::Value(elapsed());
+            }
             out["chat"] = chat;
         }
         return out;
@@ -119,6 +127,10 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& q,
         Room r;
         r.id = id;
         r.game = q["game"].asString();
+        if (r.game == "gomoku") {
+            r.state["size"] = 15;
+            r.state["rulesVersion"] = 2;
+        }
         r.players.push_back({user});
         if (!rooms.emplace(id,std::move(r)).second) return fail("busy");
         changed = true;
@@ -136,19 +148,79 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& q,
         changed = true;
     } else if (member == r.players.end()) {
         return fail("not_member");
+    } else if (op == "boardSize") {
+        if (r.game != "gomoku" || r.phase != "waiting" || member != r.players.begin()) return fail("phase");
+        if (!q["size"].isInt()) return fail("invalid");
+        const auto size = q["size"].asInt();
+        if (size != 13 && size != 15 && size != 19) return fail("invalid");
+        if (size != r.state["size"].asInt()) {
+            r.state["size"] = size;
+            for (auto& p : r.players) p.ready = false;
+            changed = true;
+        }
     } else if (op == "ready") {
         if (r.phase != "waiting") return fail("phase");
-        if (!member->ready) { member->ready = true; changed = true; }
+        if (r.game == "gomoku" && r.state["size"] != 15 && q["rulesVersion"] != 2) return fail("update_client");
+        if (!member->ready) {
+            member->ready = true;
+            member->supportsUndo = q["rulesVersion"] == 2;
+            changed = true;
+        }
         if (static_cast<int>(r.players.size()) == rules.seats &&
-            std::all_of(r.players.begin(), r.players.end(), [](const Seat& s){return s.ready;}))
+            std::all_of(r.players.begin(), r.players.end(), [](const Seat& s){return s.ready;})) {
             r.phase = "playing";
+            r.turnStart = Clock::now();
+            if (r.game == "gomoku") r.state["allowUndo"] =
+                std::all_of(r.players.begin(), r.players.end(), [](const Seat& s){return s.supportsUndo;});
+        }
+    } else if (op == "undoRequest" || op == "undoAnswer") {
+        if (r.game != "gomoku" || r.phase != "playing" || !r.state["allowUndo"].asBool()) return fail("phase");
+        auto& state = r.state;
+        auto& moves = state["moves"];
+        const int seat = static_cast<int>(member-r.players.begin());
+        if (op == "undoRequest") {
+            if (q["revision"] != r.revision) return fail("stale");
+            if (state.isMember("undo")) return fail("pending");
+            const int count = static_cast<int>(moves.size());
+            const int keep = count - ((count % 2 == seat) ? 2 : 1);
+            if (keep < 0) return fail("no_move");
+            Json::Value undo;
+            undo["id"] = r.revision + 1;
+            undo["seat"] = seat;
+            undo["keep"] = keep;
+            undo["pausedMs"] = r.elapsed();
+            state["undo"] = undo;
+            state.removeMember("undoResult");
+        } else {
+            const auto undo = state.get("undo", Json::nullValue);
+            if (!undo.isObject() || q["undoId"] != undo["id"]) return fail("stale");
+            if (!q["accept"].isBool()) return fail("invalid");
+            const bool accept = q["accept"].asBool();
+            if (accept && undo["seat"] == seat) return fail("not_opponent");
+            if (accept) moves.resize(undo["keep"].asUInt());
+            r.turnStart = Clock::now();
+            if (!accept) r.turnStart -= std::chrono::milliseconds(undo["pausedMs"].asInt64());
+            Json::Value result;
+            result["id"] = undo["id"];
+            result["seat"] = undo["seat"];
+            result["status"] = accept ? "accepted" : undo["seat"] == seat ? "cancelled" : "rejected";
+            state["undoResult"] = result;
+            state.removeMember("undo");
+        }
+        changed = true;
     } else if (op == "action") {
         if (r.phase != "playing") return fail("phase");
         if (q["revision"] != r.revision) return fail("stale");
         if (!q["action"].isObject()) return fail("invalid");
+        if (r.state.isMember("undo")) return fail("pending");
         bool over = false;
         const auto error = rules.apply(r.state, static_cast<int>(member-r.players.begin()), q["action"], over);
         if (!error.empty()) return fail(error.c_str());
+        if (r.game == "gomoku") {
+            auto& moves = r.state["moves"];
+            moves[moves.size()-1]["ms"] = r.elapsed();
+            r.turnStart = Clock::now();
+        }
         if (over) r.phase = "finished";
         changed = true;
     } else if (op == "say") {
