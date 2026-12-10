@@ -1,4 +1,5 @@
 #include "GameRoomService.h"
+#include "XiangqiRules.h"
 #include <algorithm>
 #include <chrono>
 #include <mutex>
@@ -50,7 +51,7 @@ std::string gomoku(Json::Value& state, int seat, const Json::Value& input, bool&
     if (moves.size() == board.size()) over = true;
     return {};
 }
-const std::unordered_map<std::string, Rules> catalog{{"gomoku", {2, gomoku}}};
+const std::unordered_map<std::string, Rules> catalog{{"gomoku", {2, gomoku}}, {"xiangqi", {2, applyXiangqi}}};
 
 struct Room {
     std::string id, game, phase = "waiting";
@@ -82,7 +83,7 @@ struct Room {
                 out["players"].append(p);
             }
             out["state"] = state;
-            if (game == "gomoku" && phase == "playing") {
+            if (phase == "playing") {
                 out["state"]["elapsedMs"] = state.isMember("undo") ?
                     state["undo"]["pausedMs"] : Json::Value(elapsed());
             }
@@ -129,8 +130,8 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& q,
         r.game = q["game"].asString();
         if (r.game == "gomoku") {
             r.state["size"] = 15;
-            r.state["rulesVersion"] = 2;
         }
+        r.state["rulesVersion"] = 2;
         r.players.push_back({user});
         if (!rooms.emplace(id,std::move(r)).second) return fail("busy");
         changed = true;
@@ -170,11 +171,11 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& q,
             std::all_of(r.players.begin(), r.players.end(), [](const Seat& s){return s.ready;})) {
             r.phase = "playing";
             r.turnStart = Clock::now();
-            if (r.game == "gomoku") r.state["allowUndo"] =
+            r.state["allowUndo"] =
                 std::all_of(r.players.begin(), r.players.end(), [](const Seat& s){return s.supportsUndo;});
         }
     } else if (op == "undoRequest" || op == "undoAnswer") {
-        if (r.game != "gomoku" || r.phase != "playing" || !r.state["allowUndo"].asBool()) return fail("phase");
+        if (r.phase != "playing" || !r.state["allowUndo"].asBool()) return fail("phase");
         auto& state = r.state;
         auto& moves = state["moves"];
         const int seat = static_cast<int>(member-r.players.begin());
@@ -216,11 +217,9 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& q,
         bool over = false;
         const auto error = rules.apply(r.state, static_cast<int>(member-r.players.begin()), q["action"], over);
         if (!error.empty()) return fail(error.c_str());
-        if (r.game == "gomoku") {
-            auto& moves = r.state["moves"];
-            moves[moves.size()-1]["ms"] = r.elapsed();
-            r.turnStart = Clock::now();
-        }
+        auto& moves = r.state["moves"];
+        moves[moves.size()-1]["ms"] = r.elapsed();
+        r.turnStart = Clock::now();
         if (over) r.phase = "finished";
         changed = true;
     } else if (op == "say") {

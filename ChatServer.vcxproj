@@ -190,6 +190,7 @@
     <ClCompile Include="GroupResourceController.cpp" />
     <ClCompile Include="GroupResourceDao.cpp" />
     <ClCompile Include="GameRoomService.cpp" />
+    <ClCompile Include="XiangqiRules.cpp" />
     <ClCompile Include="GroupService.cpp">
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
@@ -269,6 +270,7 @@
     <ClInclude Include="GroupResourceController.h" />
     <ClInclude Include="GroupResourceDao.h" />
     <ClInclude Include="GameRoomService.h" />
+    <ClInclude Include="XiangqiRules.h" />
     <ClInclude Include="GroupResourceModel.h" />
     <ClInclude Include="FileService.h" />
     <ClInclude Include="FriendController.h" />
