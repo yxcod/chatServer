@@ -3,16 +3,18 @@
 #include <json/json.h>
 
 namespace arena {
-enum Key { Left=1, Right=2, Guard=4, Jump=8, Strike=16, Skill=32, Up=64, Low=128 };
-enum Pose { Idle, Walk, Block, Air, Punch, Kick, Special, Hurt, Down, Rising, Sweep };
-constexpr int rate = 60, countdown = 2 * rate, endTick = countdown + 60 * rate;
-constexpr int intermission = 90;
+enum Key { Left=1, Right=2, Guard=4, Jump=8, Strike=16, Skill=32, Up=64, Low=128, Alt=256, Ultimate=512 };
+enum Pose { Idle, Walk, Block, Air, Punch, Kick, Special, Hurt, Down, Rising, Sweep, Burst, Secret, Finisher, Launched, Stunned };
+constexpr int rate = 60, countdown = 2 * rate, endTick = countdown + 90 * rate;
+constexpr int intermission = 90, fighterCount = 7, keyMask = (Ultimate << 1) - 1;
 
 struct Fighter {
-    int id = 0, x = 0, y = 0, vy = 0, dir = 1, hp = 100;
+    int id = 0, x = 0, y = 0, vy = 0, dir = 1, hp = 0;
     int pose = Idle, age = 0, cool = 0, orb = -1, orbDir = 1;
     int held = 0, pressed = 0, lastInput = 0, hit = -1, damage = 0;
     int buffered = 0, expires = 0;
+    int rage = 0, altCool = 0, secretCool = 0, orbSlot = 0, orbDamage = 0;
+    int buff = 0, buffLeft = 0, lock = 0, resist = 0;
     bool connected = false;
 };
 

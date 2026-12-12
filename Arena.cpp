@@ -4,6 +4,31 @@
 
 namespace arena {
 namespace {
+// Keep the order and integer tick values in sync with the offline simulation.
+enum Kind { Dash=1, Bolt, Wave, Armor, Haste, Fury, Regen };
+// Power: speed for dash/bolt, radius for wave, ticks for buffs.
+// Control: positive = stun ticks, negative = launch velocity.
+struct Move { int kind, damage, power, control, cooldown; };
+struct Hero { int hp, speed, punch, tempo; Move moves[4]; };
+constexpr Hero heroes[] = {
+    {232, 5, 11, 16, {{Dash,22,15,0,180}, {Wave,18,170,30,270}, {Bolt,18,12,0,360}, {Dash,53,26,-13,0}}}, // blaze
+    {216, 5, 9, 16, {{Bolt,18,11,0,180}, {Wave,16,182,-10,240}, {Dash,16,12,38,360}, {Bolt,32,17,96,0}}}, // frost
+    {282, 4, 14, 22, {{Wave,25,160,-12,210}, {Dash,21,11,34,270}, {Wave,22,242,0,330}, {Armor,0,360,0,0}}}, // crag
+    {200, 7, 8, 13, {{Dash,16,19,0,132}, {Bolt,15,16,0,195}, {Wave,16,165,-11,270}, {Haste,0,420,0,0}}}, // jade
+    {192, 6, 12, 17, {{Dash,21,17,24,186}, {Bolt,19,18,0,252}, {Wave,23,195,-12,330}, {Fury,0,390,0,0}}}, // volt
+    {252, 4, 10, 17, {{Bolt,17,9,-10,195}, {Dash,20,14,0,216}, {Wave,19,192,42,360}, {Regen,0,360,0,0}}}, // tide
+    {208, 6, 9, 15, {{Wave,17,215,28,204}, {Bolt,16,13,0,198}, {Dash,18,17,-10,324}, {Wave,37,354,78,0}}}, // petal
+};
+static_assert(sizeof(heroes)/sizeof(Hero) == fighterCount, "Missing fighter");
+int slot(int pose) {
+    switch (pose) {
+        case Special: return 0;
+        case Burst: return 1;
+        case Secret: return 2;
+        case Finisher: return 3;
+        default: return -1;
+    }
+}
 void pose(Fighter& f, int value) {
     if (f.pose != value) {
         f.pose = value;
@@ -14,36 +39,86 @@ void pose(Fighter& f, int value) {
 int clampX(int x) { return std::clamp(x, 48, 952); }
 int duration(const Fighter& f) {
     switch (f.pose) {
-        case Punch: return 16;
+        case Punch: return f.buff == Haste ? 10 : heroes[f.id].tempo;
         case Kick: return 21;
-        case Special: return 34;
-        case Hurt: return 11;
+        case Special: case Burst: case Secret: return 30;
+        case Finisher: return 38;
+        case Hurt: return 8;
+        case Launched: case Stunned: return f.lock;
         case Rising: return 26;
         case Sweep: return 23;
         default: return 0;
     }
 }
-int contact(Fighter& f, const Fighter& other) {
+bool canUlt(const Fighter& f) {
+    return f.rage == 100 && !f.y && (!duration(f) || (f.pose == Punch && f.connected))
+        && (heroes[f.id].moves[3].kind != Bolt || f.orb < 0);
+}
+int boost(const Fighter& f, int damage) {
+    return f.buff == Fury ? damage * 3 / 2 : damage;
+}
+struct Hit { int damage = 0, control = 0; bool normal = false; };
+Hit contact(Fighter& f, const Fighter& other) {
     const int dx = (other.x - f.x) * f.dir;
     const int dy = other.y - f.y;
+    const auto& hero = heroes[f.id];
+    // A projectile can land while the caster is punching. Preserve its source.
     if (f.orb >= 0 && std::abs(f.orb - other.x) < 42 && other.y < 80) {
         f.orb = -1;
-        return 18;
+        return {f.orbDamage, hero.moves[f.orbSlot].control};
     }
-    if (f.connected || dx < 0) return 0;
-    int damage = 0;
-    if (f.pose == Punch && f.age >= 3 && f.age <= 7 && dx <= 108 && std::abs(dy) < 80)
-        damage = 10;
-    if (f.pose == Kick && f.age >= 2 && f.age <= 16 && dx <= 125 && dy >= -145 && dy <= 70)
-        damage = 14;
-    if (f.pose == Special && f.id == 0 && f.age >= 6 && f.age <= 18 && dx <= 124 && other.y < 91)
-        damage = 22;
-    if (f.pose == Rising && f.age >= 4 && f.age <= 13 && dx <= 105 && dy <= 150)
-        damage = 16;
-    if (f.pose == Sweep && f.age >= 5 && f.age <= 12 && dx <= 139 && other.y < 28)
-        damage = 13;
+    if (f.connected) return {};
+    const int index = slot(f.pose);
+    int damage = 0, control = 0;
+    if (index >= 0) {
+        const auto& skill = hero.moves[index];
+        if (f.age < 6 || f.age > 18) return {};
+        if (skill.kind == Dash && dx >= 0 && dx <= 124 && other.y < 100)
+            damage = skill.damage;
+        if (skill.kind == Wave && std::abs(dx) <= skill.power && other.y < 125)
+            damage = skill.damage;
+        control = skill.control;
+    } else if (dx >= 0) {
+        if (f.pose == Punch && f.age >= 3 && f.age <= 7 && dx <= 108 && std::abs(dy) < 80)
+            damage = hero.punch;
+        if (f.pose == Kick && f.age >= 2 && f.age <= 16 && dx <= 125 && dy >= -145 && dy <= 70)
+            damage = 14;
+        if (f.pose == Rising && f.age >= 4 && f.age <= 13 && dx <= 105 && dy <= 150) {
+            damage = 16;
+            control = -11;
+        }
+        if (f.pose == Sweep && f.age >= 5 && f.age <= 12 && dx <= 139 && other.y < 28)
+            damage = 13;
+    }
     if (damage) f.connected = true;
-    return damage;
+    return {boost(f, damage), control, f.pose == Punch};
+}
+void takeHit(Fighter& f, Hit hit, int away, int tick) {
+    if (!hit.damage) return;
+    f.hit = tick;
+    f.damage = f.pose == Block ? 0 : f.buff == Armor ? (hit.damage + 1) / 2 : hit.damage;
+    if (f.buff != Armor) f.x = clampX(f.x + away * (f.damage ? 20 : 8));
+    if (!f.damage) return;
+    f.hp = std::max(0, f.hp - f.damage);
+    if (!f.hp) { pose(f, Down); return; }
+    // Follow-up hits still hurt, but cannot reset a stun or chain hard control.
+    if (f.buff == Armor || f.pose == Finisher || f.pose == Launched || f.pose == Stunned) return;
+    if (hit.control && !f.resist) {
+        f.rage = std::max(0, f.rage - 15);
+        if (hit.control < 0) {
+            f.dir = -away;
+            f.vy = -hit.control;
+            f.lock = 2 * f.vy + 3;
+            pose(f, Launched);
+        } else {
+            f.lock = hit.control;
+            pose(f, Stunned);
+        }
+        f.resist = f.lock + 60;
+    } else if (f.resist <= 48) {
+        pose(f, Hurt);
+        f.age = 0;
+    }
 }
 }
 
@@ -53,11 +128,12 @@ Match::Match(int first, int second) {
 
 void Match::resetRound(int first, int second) {
     fighters = {};
-    fighters[0].id = first;
+    fighters[0].id = std::clamp(first, 0, fighterCount-1);
     fighters[0].x = 265;
-    fighters[1].id = second;
+    fighters[1].id = std::clamp(second, 0, fighterCount-1);
     fighters[1].x = 735;
     fighters[1].dir = -1;
+    for (auto& f : fighters) f.hp = heroes[f.id].hp;
     roundTick = nextRound = 0;
     roundWinner = -2;
 }
@@ -65,11 +141,12 @@ void Match::resetRound(int first, int second) {
 void Match::input(int seat, int keys) {
     if (over() || roundWinner != -2) return;
     auto& f = fighters[seat];
-    const int tapped = keys & ~f.held;
-    // Keep the direction at press time even if the stick returns to centre first.
+    int tapped = keys & ~f.held;
+    if (!canUlt(f)) tapped &= ~Ultimate;
     f.pressed |= tapped;
-    if (tapped & (Jump | Strike | Skill)) {
-        f.buffered = keys & (Jump | Strike | Skill | Up | Low);
+    constexpr int attacks = Jump | Strike | Skill | Alt;
+    if (tapped & attacks) {
+        f.buffered = keys & (attacks | Up | Low);
         f.expires = tick + 7;
     }
     f.held = keys;
@@ -77,17 +154,35 @@ void Match::input(int seat, int keys) {
 }
 
 void Match::move(Fighter& f, int facing) {
+    const auto& hero = heroes[f.id];
     ++f.age;
     if (f.cool) --f.cool;
+    if (f.altCool) --f.altCool;
+    if (f.secretCool) --f.secretCool;
+    if (f.resist) --f.resist;
+    if (f.buffLeft) {
+        --f.buffLeft;
+        if (f.buff == Regen && !(f.buffLeft % 30)) f.hp = std::min(hero.hp, f.hp + 5);
+        if (!f.buffLeft) f.buff = 0;
+    }
     if (tick - f.lastInput > 24) f.held = 0;
-    int keys = f.held | f.pressed;
+    int keys = (f.held & ~Ultimate) | f.pressed;
     f.pressed = 0;
     if (f.orb >= 0) {
-        f.orb += 11 * f.orbDir;
+        f.orb += hero.moves[f.orbSlot].power * f.orbDir;
         if (f.orb < 0 || f.orb > 1000) f.orb = -1;
     }
     if (duration(f) && f.age >= duration(f)) pose(f, Idle);
-    if (!duration(f)) {
+    if ((keys & Ultimate) && canUlt(f)) {
+        f.dir = facing;
+        f.buffered = f.rage = 0;
+        pose(f, Finisher);
+        const auto& ult = hero.moves[3];
+        if (ult.kind >= Armor) {
+            f.buff = ult.kind;
+            f.buffLeft = ult.power;
+        }
+    } else if (!duration(f)) {
         if (f.buffered && tick <= f.expires)
             keys = (keys & ~(Up | Low)) | f.buffered;
         f.buffered = 0;
@@ -97,22 +192,29 @@ void Match::move(Fighter& f, int facing) {
             if (!f.y && (keys & Jump)) f.vy = 16;
             const bool air = f.y || f.vy;
             const int dx = ((keys & Right) != 0) - ((keys & Left) != 0);
-            f.x += dx * 5;
-            if (!air && (keys & Skill) && !f.cool) {
-                pose(f, Special);
-                f.cool = 3 * rate;
+            f.x += dx * (hero.speed + (f.buff == Haste ? 3 : 0));
+            const int action = (keys & Skill) ? ((keys & Low) ? 2 : 0) : (keys & Alt) ? 1 : -1;
+            int& cool = action == 2 ? f.secretCool : action == 1 ? f.altCool : f.cool;
+            if (!air && action >= 0 && !cool && (hero.moves[action].kind != Bolt || f.orb < 0)) {
+                pose(f, action == 2 ? Secret : action == 1 ? Burst : Special);
+                cool = hero.moves[action].cooldown;
             } else if (keys & Strike) {
                 pose(f, air ? Kick : (keys & Up) ? Rising : (keys & Low) ? Sweep : Punch);
             } else pose(f, air ? Air : dx ? Walk : Idle);
         }
     } else if (f.pose == Kick) {
         f.x += 4 * f.dir;
-    } else if (f.pose == Special) {
-        if (f.id == 0 && f.age >= 4 && f.age <= 17 && !f.connected)
-            f.x += 15 * f.dir;
-        if (f.id == 1 && f.age == 9) {
+    } else if (f.pose == Launched && f.age < 12) {
+        f.x -= 5 * f.dir;
+    } else if (slot(f.pose) >= 0) {
+        const auto& skill = hero.moves[slot(f.pose)];
+        if (skill.kind == Dash && f.age >= 4 && f.age <= 17 && !f.connected)
+            f.x += skill.power * f.dir;
+        if (skill.kind == Bolt && f.age == 9) {
+            f.orbSlot = slot(f.pose);
             f.orbDir = f.dir;
             f.orb = f.x + 50 * f.dir;
+            f.orbDamage = boost(f, skill.damage);
         }
     }
     f.x = clampX(f.x);
@@ -144,23 +246,18 @@ void Match::step() {
         b.x = mid + facing*32;
     }
     // Resolve both contacts before applying either hit, allowing a double KO.
-    const int hits[] = {contact(b,a), contact(a,b)};
-    const bool launch[] = {b.pose == Rising, a.pose == Rising};
-    for (int i = 0; i < 2; ++i) {
-        auto& f = fighters[i];
-        if (!hits[i]) continue;
-        f.hit = tick;
-        f.damage = f.pose == Block ? 0 : hits[i];
-        f.x = clampX(f.x + (i ? facing : -facing) * (f.damage ? 24 : 8));
-        if (f.damage) {
-            f.hp = std::max(0, f.hp - f.damage);
-            if (launch[i]) f.vy = 10;
-            pose(f, f.hp ? Hurt : Down);
-            f.age = 0;
-        }
+    const Hit hits[] = {contact(b,a), contact(a,b)};
+    // Award both gains before either loss to keep simultaneous hits symmetric.
+    for (int i=0; i<2; ++i) {
+        auto& attacker = fighters[1-i];
+        if (hits[i].damage && hits[i].normal && fighters[i].pose != Block)
+            attacker.rage = std::min(100, attacker.rage + 20);
     }
+    takeHit(a, hits[0], -facing, tick);
+    takeHit(b, hits[1], facing, tick);
     if (a.hp && b.hp && roundTick < endTick) return;
-    roundWinner = a.hp == b.hp ? -1 : a.hp > b.hp ? 0 : 1;
+    const int balance = a.hp * heroes[b.id].hp - b.hp * heroes[a.id].hp;
+    roundWinner = !balance ? -1 : balance > 0 ? 0 : 1;
     if (roundWinner == -1) {
         // Replay tied rounds. Bound unattended rooms when both clients vanish.
         if (++draws == 3) winner = -1;
@@ -186,6 +283,16 @@ Json::Value Match::view() const {
         p["y"] = f.y;
         p["dir"] = f.dir;
         p["hp"] = f.hp;
+        p["maxHp"] = heroes[f.id].hp;
+        p["rage"] = f.rage;
+        p["canUlt"] = roundWinner == -2 && canUlt(f);
+        p["altCool"] = f.altCool;
+        p["secretCool"] = f.secretCool;
+        p["orbSlot"] = f.orbSlot;
+        p["buff"] = f.buff;
+        p["buffLeft"] = f.buffLeft;
+        p["resist"] = f.resist;
+        p["lock"] = f.lock;
         p["pose"] = f.pose;
         p["age"] = f.age;
         p["cool"] = f.cool;

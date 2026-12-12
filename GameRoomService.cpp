@@ -158,7 +158,7 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& q,
         if (!r.active()) return fail("ended");
         if (static_cast<int>(r.players.size()) >= rules.seats) return fail("full");
         r.players.push_back({user});
-        if (r.game == "arena") r.players.back().fighter = 1 - r.players.front().fighter;
+        if (r.game == "arena") r.players.back().fighter = (r.players.front().fighter + 1) % arena::fighterCount;
         changed = true;
     } else if (member == r.players.end()) {
         return fail("not_member");
@@ -170,7 +170,7 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& q,
         changed = true;
     } else if (op == "fighter") {
         if (r.game != "arena" || r.phase != "waiting" || member->ready) return fail("phase");
-        if (!q["fighter"].isInt() || q["fighter"].asInt() < 0 || q["fighter"].asInt() > 1)
+        if (!q["fighter"].isInt() || q["fighter"].asInt() < 0 || q["fighter"].asInt() >= arena::fighterCount)
             return fail("invalid");
         member->fighter = q["fighter"].asInt();
         changed = true;
@@ -316,7 +316,7 @@ bool arenaInput(const std::string& user, const Json::Value& q) {
     if (user.empty() || !q.isObject() || !q["roomId"].isString() || !q["keys"].isInt())
         return false;
     const int keys = q["keys"].asInt();
-    if (keys < 0 || keys > 255 || ((keys & arena::Up) && (keys & arena::Low))) return false;
+    if (keys < 0 || keys > arena::keyMask || ((keys & arena::Up) && (keys & arena::Low))) return false;
     std::lock_guard<std::mutex> guard(roomMutex);
     const auto it = rooms.find(q["roomId"].asString());
     if (it == rooms.end()) return false;
