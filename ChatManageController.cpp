@@ -1,6 +1,7 @@
 #include "ChatManageController.h"
 #include "FriendRelationDao.h"
 #include "GameRoomService.h"
+#include "Arena.h"
 #include <drogon/utils/Utilities.h>
 #include "HeartbeatManager.h"
 #include "JPushService.h"
@@ -134,17 +135,23 @@ void sendToUsers(const std::unordered_set<std::string>& userIds,
             }
         }
     }
-    const std::string payload = jsonString(event);
+    std::string payload;
+    if (event["type"] == "arenaFrame") {
+        Json::StreamWriterBuilder writer;
+        writer["indentation"] = "";
+        payload = Json::writeString(writer, event);
+    } else {
+        payload = jsonString(event);
+    }
     for (const auto& recipient : recipients) recipient->send(payload);
 }
 
 void scheduleArena(const std::string& id)
 {
-    app().getLoop()->runAfter(1.0 / 30, [id]() {
+    app().getLoop()->runAfter(1.0 / arena::rate, [id]() {
         const auto frame = advanceArena(id);
-        if (frame.recipients.empty()) return;
-        sendToUsers(frame.recipients, frame.update);
-        if (frame.update["type"] == "arenaFrame") scheduleArena(id);
+        if (frame.arenaActive) scheduleArena(id);
+        if (!frame.recipients.empty()) sendToUsers(frame.recipients, frame.update);
     });
 }
 
@@ -298,12 +305,12 @@ bool markPrivacyMessageRead(const Json::Value& jsonMsg,
 
 std::string connectedUserName(const WebSocketConnectionPtr& conn)
 {
+    const auto user = conn->getContext<std::string>();
+    if (!user) return {};
     std::lock_guard<std::mutex> lock(connMutex);
-    for (const auto& entry : onlineUsers)
-    {
-        if (entry.second == conn) return entry.first;
-    }
-    return {};
+    const auto it = onlineUsers.find(*user);
+    // A superseded socket can still have pending callbacks.
+    return it != onlineUsers.end() && it->second == conn ? *user : std::string{};
 }
 
 std::string jsonString(const Json::Value& value)
@@ -575,6 +582,7 @@ void ChatWSServer::handleNewConnection(const HttpRequestPtr& req,
     // 记录当前实例指针
     instance_ = this;
 
+    conn->setContext(std::make_shared<std::string>(userName));
     WebSocketConnectionPtr previousConnection;
     {
         std::lock_guard<std::mutex> lock(connMutex);

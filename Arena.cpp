@@ -154,7 +154,7 @@ void Match::resetRound(int first, int second) {
     roundWinner = -2;
 }
 
-void Match::input(int seat, int keys) {
+void Match::input(int seat, int keys, int sequence) {
     if (over() || roundWinner != -2) return;
     auto& f = fighters[seat];
     int tapped = keys & ~f.held;
@@ -167,6 +167,8 @@ void Match::input(int seat, int keys) {
     }
     f.held = keys;
     f.lastInput = tick;
+    // Echo only. The authenticated seat and server clock determine gameplay.
+    f.ack = sequence;
 }
 
 void Match::move(Fighter& f, int facing) {
@@ -333,6 +335,14 @@ Json::Value Match::view() const {
         p["blocked"] = f.blocked;
         p["pressure"] = f.pressure;
         p["fatigue"] = f.fatigue;
+        // Resume motion from this tick, including mid-jump and a connected dash.
+        p["ack"] = f.ack;
+        p["held"] = f.held;
+        p["lastInput"] = f.lastInput;
+        p["vy"] = f.vy;
+        p["connected"] = f.connected;
+        p["buffered"] = f.buffered;
+        p["expires"] = f.expires;
         out["fighters"].append(p);
     }
     return out;

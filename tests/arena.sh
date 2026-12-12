@@ -8,6 +8,8 @@ ${CXX:-c++} -std=c++17 -I. -I/opt/homebrew/include -I/usr/include/jsoncpp -L/opt
 #include "GameRoomService.h"
 #include "Arena.h"
 #include <cassert>
+#include <thread>
+#include <chrono>
 #include <iostream>
 using namespace arena;
 void run(Match& m, int n, int a=0, int b=0) {
@@ -239,6 +241,45 @@ int main(){
         synced.removeMember("elapsedMs");
         assert(synced==frame.update["state"]);
     }
+    assert(frame.arenaActive);
+    input["seq"] = -1;
+    assert(!arenaInput("b",input));
+    input["seq"] = 12;
+    input["keys"] = Left;
+    assert(arenaInput("b",input));
+    Json::Value hello;
+    hello["op"]="sync";hello["requestId"]="s";hello["roomId"]="arena";
+    hello["arenaStream"]=1;
+    const auto nextFrame=[]{
+        std::this_thread::sleep_for(std::chrono::milliseconds(45));
+        auto update=advanceArena("arena");
+        assert(update.arenaActive && update.recipients.size()==2);
+        return update.update;
+    };
+    handleGameRoom("a", hello, []{return "unused";});
+    auto mixed=nextFrame();
+    assert(!mixed["state"].isMember("fightersV1"));
+    assert(mixed["state"]["fighters"][1]["ack"]==12);
+    assert(mixed["state"]["fighters"][1]["held"]==Left);
+    assert(mixed["state"]["fighters"][0]["ack"]==0);
+    handleGameRoom("b", hello, []{return "unused";});
+    auto stream=nextFrame();
+    auto pair=stream["state"]["fightersV1"];
+    assert(pair.size()==2 && !stream["state"].isMember("fighters"));
+    assert(pair[1].size()==32 && pair[1][25]==12 && pair[1][26]==Left);
+    auto snapshot=handleGameRoom("a",hello,[]{return "unused";}).reply["room"]["state"];
+    assert(snapshot["tick"]==stream["state"]["tick"]);
+    assert(snapshot["fighters"][1]["x"]==pair[1][1]);
+    assert(snapshot["fighters"][0]["hp"]==pair[0][4]);
+    Json::StreamWriterBuilder writer;
+    writer["indentation"]="";
+    const auto packedSize=Json::writeString(writer,stream).size();
+    const auto fullSize=Json::writeString(writer,mixed).size();
+    assert(packedSize*2 < fullSize);
+    std::cout<<"Arena compact JSON bytes: "<<packedSize<<" vs "<<fullSize<<std::endl;
+    // Rejoining with a legacy client restores full object broadcasts.
+    req("b","sync");
+    assert(nextFrame()["state"]["fighters"].size()==2);
     auto closed=req("b","leave");
     assert(closed.update["room"]["state"]["winnerSeat"]==0);
     assert(advanceArena("arena").recipients.empty() && !arenaInput("b",input));

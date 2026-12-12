@@ -11,7 +11,7 @@
 
 namespace {
 using Clock = std::chrono::steady_clock;
-struct Seat { std::string user; bool ready = false; bool supportsUndo = false; int fighter = 0; };
+struct Seat { std::string user; bool ready = false; bool supportsUndo = false; int fighter = 0; bool arenaStream = false; };
 
 struct Rules {
     int seats;
@@ -62,6 +62,8 @@ struct Room {
     std::vector<Seat> players;
     std::unique_ptr<mahjong::Table> table;
     std::unique_ptr<arena::Match> match;
+    int lastFrame = -2;
+    bool inputChanged = false;
     Json::Value state{Json::objectValue};
     Json::Value chat{Json::arrayValue};
     Clock::time_point touched = Clock::now();
@@ -190,6 +192,7 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& q,
         if (!member->ready) {
             member->ready = true;
             member->supportsUndo = q["rulesVersion"] == 2;
+            if (r.game == "arena") member->arenaStream = q["arenaStream"] == 1;
             changed = true;
         }
         if (static_cast<int>(r.players.size()) == rules.seats &&
@@ -295,6 +298,8 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& q,
     } else if (op != "create" && op != "join" && op != "sync") {
         return fail("invalid");
     }
+    // Negotiate only with a known room member. Old apps keep the object format.
+    if (r.match && op == "sync") member->arenaStream = q["arenaStream"] == 1;
     if (r.active() || changed) r.touched = Clock::now();
     if (changed) ++r.revision;
     reply["room"] = r.snapshot(user);
@@ -316,6 +321,8 @@ bool arenaInput(const std::string& user, const Json::Value& q) {
     if (user.empty() || !q.isObject() || !q["roomId"].isString() || !q["keys"].isInt())
         return false;
     const int keys = q["keys"].asInt();
+    if (q.isMember("seq") && (!q["seq"].isInt() || q["seq"].asInt() <= 0)) return false;
+    const int seq = q.get("seq", 0).asInt();
     if (keys < 0 || keys > arena::keyMask || ((keys & arena::Up) && (keys & arena::Low))) return false;
     std::lock_guard<std::mutex> guard(roomMutex);
     const auto it = rooms.find(q["roomId"].asString());
@@ -324,10 +331,34 @@ bool arenaInput(const std::string& user, const Json::Value& q) {
     if (!room.match || room.phase != "playing") return false;
     for (int i = 0; i < 2; ++i) {
         if (room.players[i].user != user) continue;
-        room.match->input(i, keys);
+        room.match->input(i, keys, seq);
+        room.inputChanged = true;
         return true;
     }
     return false;
+}
+
+namespace {
+// A self-contained frame, independent of previous deliveries. Keep this field
+// order in sync with fightersV1 in assets/games/arena/netcode.js.
+// Full syncs and terminal room events always retain named fields.
+Json::Value streamState(const Json::Value& state) {
+    static constexpr const char* fields[] = {
+        "id","x","y","dir","hp","maxHp","rage","canUlt","altCool","secretCool",
+        "orbSlot","buff","buffLeft","resist","lock","pose","age","cool","orb",
+        "orbDir","hit","damage","blocked","pressure","fatigue","ack","held",
+        "lastInput","vy","connected","buffered","expires"
+    };
+    Json::Value out;
+    for (const auto key : {"tick","round","roundTick","roundWinner","winnerSeat","score"})
+        out[key] = state[key];
+    for (const auto& fighter : state["fighters"]) {
+        Json::Value values(Json::arrayValue);
+        for (const auto key : fields) values.append(fighter[key]);
+        out["fightersV1"].append(std::move(values));
+    }
+    return out;
+}
 }
 
 GameRoomResult advanceArena(const std::string& id) {
@@ -339,10 +370,18 @@ GameRoomResult advanceArena(const std::string& id) {
     if (!room.match || room.phase != "playing") return frame;
     auto& match = *room.match;
     const auto target = room.elapsed() * arena::rate / 1000;
+    frame.arenaActive = true;
+    // Do not retransmit an unchanged tick. Sample input at 60 Hz while
+    // retaining the two-tick broadcast cadence between input edges.
+    if (target <= room.lastFrame ||
+        (!room.inputChanged && target - room.lastFrame < 2)) return frame;
     while (match.ticks() < target && !match.over()) match.step();
+    room.inputChanged = false;
+    room.lastFrame = match.ticks();
     room.state = match.view();
     for (const auto& seat : room.players) frame.recipients.insert(seat.user);
     if (match.over()) {
+        frame.arenaActive = false;
         ++room.revision;
         room.phase = "finished";
         room.match.reset();
@@ -352,7 +391,8 @@ GameRoomResult advanceArena(const std::string& id) {
         // Frames carry no chat history. Regular sync still returns the latest snapshot.
         frame.update["type"] = "arenaFrame";
         frame.update["roomId"] = id;
-        frame.update["state"] = room.state;
+        const bool compact = room.players[0].arenaStream && room.players[1].arenaStream;
+        frame.update["state"] = compact ? streamState(room.state) : room.state;
     }
     return frame;
 }

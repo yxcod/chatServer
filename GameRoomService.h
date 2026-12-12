@@ -9,6 +9,8 @@
 struct GameRoomResult {
     // Only the transition into playing schedules a new real-time clock.
     std::string startArena;
+    // The 60 Hz simulation can skip a broadcast without stopping the clock.
+    bool arenaActive = false;
     Json::Value reply;
     Json::Value update;
     std::unordered_map<std::string, Json::Value> personalUpdates;
