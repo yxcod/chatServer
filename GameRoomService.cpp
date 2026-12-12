@@ -316,7 +316,7 @@ bool arenaInput(const std::string& user, const Json::Value& q) {
     if (user.empty() || !q.isObject() || !q["roomId"].isString() || !q["keys"].isInt())
         return false;
     const int keys = q["keys"].asInt();
-    if (keys < 0 || keys > 63) return false;
+    if (keys < 0 || keys > 255 || ((keys & arena::Up) && (keys & arena::Low))) return false;
     std::lock_guard<std::mutex> guard(roomMutex);
     const auto it = rooms.find(q["roomId"].asString());
     if (it == rooms.end()) return false;

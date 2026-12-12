@@ -140,7 +140,7 @@ void sendToUsers(const std::unordered_set<std::string>& userIds,
 
 void scheduleArena(const std::string& id)
 {
-    app().getLoop()->runAfter(0.05, [id]() {
+    app().getLoop()->runAfter(1.0 / 30, [id]() {
         const auto frame = advanceArena(id);
         if (frame.recipients.empty()) return;
         sendToUsers(frame.recipients, frame.update);
