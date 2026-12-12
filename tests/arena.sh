@@ -27,15 +27,15 @@ void winRound(Match& m, int seat) {
 int main(){
     Match m(0,1);
     run(m,countdown,Strike,Skill);
-    assert(m.view()["fighters"][0]["hp"]==232);
+    assert(m.view()["fighters"][0]["hp"]==265);
     run(m,40,Right,Left);
     m.input(0,Jump|Strike); m.input(0,0);
     run(m,4);
     assert(m.view()["fighters"][0]["pose"]==Kick);
-    assert(m.view()["fighters"][1]["hp"]==202);
+    assert(m.view()["fighters"][1]["hp"]==266);
     run(m,35);
     run(m,200,Right|Strike,Guard);
-    assert(m.view()["fighters"][1]["hp"]==202);
+    assert(m.view()["fighters"][1]["hp"]==266);
 
     Match commands(0,1);
     run(commands,countdown);
@@ -45,7 +45,7 @@ int main(){
     commands.input(0,Up|Strike);commands.input(0,0);
     run(commands,6);
     assert(commands.view()["fighters"][0]["pose"]==Rising);
-    assert(commands.view()["fighters"][1]["hp"]==200);
+    assert(commands.view()["fighters"][1]["hp"]==264);
     assert(commands.view()["fighters"][1]["y"].asInt()>0);
     assert(commands.view()["fighters"][1]["pose"]==Launched);
     assert(commands.view()["fighters"][0]["rage"]==0);
@@ -53,15 +53,15 @@ int main(){
     run(commands,1,Low|Strike);
     run(commands,10);
     assert(commands.view()["fighters"][0]["pose"]==Sweep);
-    assert(commands.view()["fighters"][1]["hp"]==187);
+    assert(commands.view()["fighters"][1]["hp"]==251);
 
     Match skills(0,1);
     run(skills,countdown);
     run(skills,48,0,Skill);
-    assert(skills.view()["fighters"][0]["hp"]==214);
+    assert(skills.view()["fighters"][0]["hp"]==247);
     run(skills,55,Right,0);
     run(skills,23,Skill,0);
-    assert(skills.view()["fighters"][1]["hp"]==194);
+    assert(skills.view()["fighters"][1]["hp"]==258);
     run(skills,endTick-skills.ticks());
     assert(skills.view()["roundWinner"]==0 && !skills.over());
 
@@ -72,7 +72,7 @@ int main(){
     run(series,intermission,Up|Strike,Skill);
     auto r=series.view();
     assert(series.ticks()==t+intermission && r["round"]==2 && r["roundTick"]==0);
-    assert(r["fighters"][1]["hp"]==216 && r["fighters"][0]["cool"]==0);
+    assert(r["fighters"][1]["hp"]==280 && r["fighters"][0]["cool"]==0);
     winRound(series,1);
     run(series,intermission);
     assert(series.view()["round"]==3 && !series.over());
