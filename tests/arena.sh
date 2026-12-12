@@ -34,8 +34,57 @@ int main(){
     assert(m.view()["fighters"][0]["pose"]==Kick);
     assert(m.view()["fighters"][1]["hp"]==266);
     run(m,35);
-    run(m,200,Right|Strike,Guard);
-    assert(m.view()["fighters"][1]["hp"]==266);
+    // Holding only the relative back direction defends, on either side.
+    Match retreat(0,1);
+    run(retreat,countdown);
+    run(retreat,10,Left,Right);
+    auto backs=retreat.view()["fighters"];
+    assert(backs[0]["pose"]==Block && backs[0]["x"]==255);
+    assert(backs[1]["pose"]==Block && backs[1]["x"]==745);
+    run(retreat,1,Left|Strike,Right|Jump);
+    assert(retreat.view()["fighters"][0]["pose"]==Punch);
+    assert(retreat.view()["fighters"][1]["pose"]==Air);
+    run(retreat,2,0,Right);
+    assert(retreat.view()["fighters"][1]["pose"]==Air);
+
+    // Trap the defender at the edge. Four blocked punches trigger exactly
+    // 30 simulation ticks of vulnerability, even under continuous input.
+    Match corner(0,0);
+    run(corner,countdown); run(corner,160,Right,Right);
+    for (int count=1;count<=4;++count) {
+        run(corner,count==1?4:16,Strike,Right);
+        auto p=corner.view()["fighters"];
+        assert(p[1]["blocked"].asBool() && p[1]["pose"]==Block);
+        assert(p[1]["hp"]==265-2*count && p[0]["rage"]==0);
+        assert(p[0]["pressure"]==count%4);
+        assert(p[0]["fatigue"]==(count==4?30:0));
+    }
+    assert(corner.view()["fighters"][0]["pose"]==Tired);
+    run(corner,4,Left|Jump|Skill|Strike,Strike);
+    assert(corner.view()["fighters"][0]["hp"]==254);
+    run(corner,25,Strike);
+    auto tired=corner.view()["fighters"][0];
+    assert(tired["fatigue"]==1 && tired["pose"]==Tired && tired["y"]==0);
+    run(corner,1,Strike);
+    assert(corner.view()["fighters"][0]["pose"]==Punch);
+
+    Match breaks(0,0);
+    run(breaks,countdown);run(breaks,160,Right,Right);
+    run(breaks,6,Up|Strike,Right);
+    auto def=breaks.view()["fighters"];
+    assert(def[0]["pressure"]==1 && def[1]["hp"]==263 && def[1]["y"]==0);
+    run(breaks,pressureWindow,0,Right);
+    assert(breaks.view()["fighters"][0]["pressure"]==0);
+    run(breaks,5,Strike,Right);
+    assert(breaks.view()["fighters"][0]["pressure"]==1);
+    run(breaks,16,Strike);
+    assert(breaks.view()["fighters"][0]["pressure"]==0);
+    assert(breaks.view()["fighters"][0]["rage"]==20);
+    Match orb(1,0);
+    run(orb,countdown);run(orb,65,Skill,Right);
+    assert(orb.view()["fighters"][1]["damage"]==3);
+    assert(orb.view()["fighters"][0]["pressure"]==1);
+
 
     Match commands(0,1);
     run(commands,countdown);
@@ -110,8 +159,8 @@ int main(){
         run(battle,countdown);
         run(battle,1,Ultimate);
         assert(battle.view()["fighters"][0]["pose"]!=Finisher);
-        run(battle,108,Right,Guard);
-        run(battle,24,Strike,Guard);
+        run(battle,160,Right,Right);
+        run(battle,24,Strike,Right);
         assert(battle.view()["fighters"][0]["rage"]==0);
         for (int i=0;i<240 && battle.view()["fighters"][0]["rage"]!=100;++i) {
             auto f=battle.view()["fighters"];

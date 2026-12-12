@@ -3,9 +3,10 @@
 #include <json/json.h>
 
 namespace arena {
-enum Key { Left=1, Right=2, Guard=4, Jump=8, Strike=16, Skill=32, Up=64, Low=128, Alt=256, Ultimate=512 };
-enum Pose { Idle, Walk, Block, Air, Punch, Kick, Special, Hurt, Down, Rising, Sweep, Burst, Secret, Finisher, Launched, Stunned };
+enum Key { Left=1, Right=2, LegacyGuard=4, Jump=8, Strike=16, Skill=32, Up=64, Low=128, Alt=256, Ultimate=512 };
+enum Pose { Idle, Walk, Block, Air, Punch, Kick, Special, Hurt, Down, Rising, Sweep, Burst, Secret, Finisher, Launched, Stunned, Tired };
 constexpr int rate = 60, countdown = 2 * rate, endTick = countdown + 90 * rate;
+constexpr int pressureLimit = 4, pressureWindow = rate * 3 / 4, fatigueTicks = rate / 2;
 constexpr int intermission = 90, fighterCount = 7, keyMask = (Ultimate << 1) - 1;
 
 struct Fighter {
@@ -15,7 +16,8 @@ struct Fighter {
     int buffered = 0, expires = 0;
     int rage = 0, altCool = 0, secretCool = 0, orbSlot = 0, orbDamage = 0;
     int buff = 0, buffLeft = 0, lock = 0, resist = 0;
-    bool connected = false;
+    int pressure = 0, pressureUntil = 0, fatigue = 0;
+    bool connected = false, blocked = false;
 };
 
 class Match {

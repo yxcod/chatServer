@@ -51,7 +51,7 @@ int duration(const Fighter& f) {
     }
 }
 bool canUlt(const Fighter& f) {
-    return f.rage == 100 && !f.y && (!duration(f) || (f.pose == Punch && f.connected))
+    return !f.fatigue && f.rage == 100 && !f.y && (!duration(f) || (f.pose == Punch && f.connected))
         && (heroes[f.id].moves[3].kind != Bolt || f.orb < 0);
 }
 int boost(const Fighter& f, int damage) {
@@ -96,11 +96,14 @@ Hit contact(Fighter& f, const Fighter& other) {
 void takeHit(Fighter& f, Hit hit, int away, int tick) {
     if (!hit.damage) return;
     f.hit = tick;
-    f.damage = f.pose == Block ? 0 : f.buff == Armor ? (hit.damage + 1) / 2 : hit.damage;
-    if (f.buff != Armor) f.x = clampX(f.x + away * (f.damage ? 20 : 8));
-    if (!f.damage) return;
+    f.blocked = f.pose == Block;
+    const int damage = f.buff == Armor ? (hit.damage + 1) / 2 : hit.damage;
+    f.damage = f.blocked ? std::max(1, (damage * 15 + 50) / 100) : damage;
+    if (f.buff != Armor) f.x = clampX(f.x + away * (f.blocked ? 4 : 20));
     f.hp = std::max(0, f.hp - f.damage);
     if (!f.hp) { pose(f, Down); return; }
+    if (f.blocked) return;
+    f.pressure = 0;
     // Follow-up hits still hurt, but cannot reset a stun or chain hard control.
     if (f.buff == Armor || f.pose == Finisher || f.pose == Launched || f.pose == Stunned) return;
     if (hit.control && !f.resist) {
@@ -119,6 +122,19 @@ void takeHit(Fighter& f, Hit hit, int away, int tick) {
         pose(f, Hurt);
         f.age = 0;
     }
+}
+// Count resolved contacts (including projectiles), never held buttons or misses.
+// Apply after both hits so fatigue cannot change a simultaneous block.
+void pressureOnBlock(Fighter& attacker, const Fighter& target, int tick) {
+    if (target.hit != tick) return;
+    if (!target.blocked) { attacker.pressure = 0; return; }
+    if (++attacker.pressure < pressureLimit) {
+        attacker.pressureUntil = tick + pressureWindow;
+        return;
+    }
+    attacker.pressure = attacker.buffered = 0;
+    attacker.fatigue = fatigueTicks;
+    if (attacker.pose != Stunned && attacker.pose != Launched) pose(attacker, Tired);
 }
 }
 
@@ -156,6 +172,8 @@ void Match::input(int seat, int keys) {
 void Match::move(Fighter& f, int facing) {
     const auto& hero = heroes[f.id];
     ++f.age;
+    if (tick > f.pressureUntil) f.pressure = 0;
+    if (f.fatigue) --f.fatigue;
     if (f.cool) --f.cool;
     if (f.altCool) --f.altCool;
     if (f.secretCool) --f.secretCool;
@@ -173,7 +191,11 @@ void Match::move(Fighter& f, int facing) {
         if (f.orb < 0 || f.orb > 1000) f.orb = -1;
     }
     if (duration(f) && f.age >= duration(f)) pose(f, Idle);
-    if ((keys & Ultimate) && canUlt(f)) {
+    // An incoming hit can change the pose, but never shorten exhaustion.
+    if (f.fatigue) {
+        f.buffered = 0;
+        if (!duration(f)) pose(f, Tired);
+    } else if ((keys & Ultimate) && canUlt(f)) {
         f.dir = facing;
         f.buffered = f.rage = 0;
         pose(f, Finisher);
@@ -187,8 +209,12 @@ void Match::move(Fighter& f, int facing) {
             keys = (keys & ~(Up | Low)) | f.buffered;
         f.buffered = 0;
         f.dir = facing;
-        if (!f.y && (keys & Guard)) pose(f, Block);
-        else {
+        const int back = facing > 0 ? Left : Right;
+        // Old clients send bit 4. Treat it as a retreat, too.
+        if (!f.y && (keys == back || keys == LegacyGuard)) {
+            pose(f, Block);
+            f.x -= facing * std::max(1, hero.speed / 3);
+        } else {
             if (!f.y && (keys & Jump)) f.vy = 16;
             const bool air = f.y || f.vy;
             const int dx = ((keys & Right) != 0) - ((keys & Left) != 0);
@@ -255,7 +281,11 @@ void Match::step() {
     }
     takeHit(a, hits[0], -facing, tick);
     takeHit(b, hits[1], facing, tick);
-    if (a.hp && b.hp && roundTick < endTick) return;
+    if (a.hp && b.hp && roundTick < endTick) {
+        pressureOnBlock(a, b, tick);
+        pressureOnBlock(b, a, tick);
+        return;
+    }
     const int balance = a.hp * heroes[b.id].hp - b.hp * heroes[a.id].hp;
     roundWinner = !balance ? -1 : balance > 0 ? 0 : 1;
     if (roundWinner == -1) {
@@ -300,6 +330,9 @@ Json::Value Match::view() const {
         p["orbDir"] = f.orbDir;
         p["hit"] = f.hit;
         p["damage"] = f.damage;
+        p["blocked"] = f.blocked;
+        p["pressure"] = f.pressure;
+        p["fatigue"] = f.fatigue;
         out["fighters"].append(p);
     }
     return out;
