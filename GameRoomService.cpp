@@ -227,6 +227,7 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& q,
         const auto text = q["text"].asString();
         if (text.empty() || text.size() > 1024) return fail("invalid");
         Json::Value entry;
+        entry["id"] = r.revision + 1;
         entry["user"] = user;
         entry["text"] = text;
         if (r.chat.size() >= 30) {
@@ -236,7 +237,12 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& q,
         r.chat.append(entry);
         changed = true;
     } else if (op == "leave") {
-        if (r.phase == "playing" || (r.phase == "waiting" && member == r.players.begin())) r.phase = "closed";
+        if (r.phase == "playing" || (r.phase == "waiting" && member == r.players.begin())) {
+            r.state["leftBy"] = user;
+            r.state["started"] = r.phase == "playing";
+            r.state.removeMember("undo");
+            r.phase = "closed";
+        }
         if (r.phase == "waiting") r.players.erase(member);
         changed = true;
     } else if (op != "create" && op != "join" && op != "sync") {
