@@ -1,8 +1,66 @@
 #include"ChatService.h"
 #include"ChatDao.h"
+#include <json/json.h>
+#include <sstream>
 
 namespace
 {
+// Avoid relying on the deployment-specific extendInfo capacity. Keep the
+// original call payload in the TEXT body, without changing the wire format
+// or exposing the stored JSON in conversation previews.
+constexpr char callBodyMarker[] = R"({"vc":1})";
+
+bool parseObject(const std::string& text, Json::Value& value)
+{
+    std::istringstream input(text);
+    Json::CharReaderBuilder reader;
+    std::string errors;
+    return Json::parseFromStream(reader, input, &value, &errors) && value.isObject();
+}
+
+void packPrivateCall(ChatRecord& record)
+{
+    const auto& extra = record.getExtendInfo();
+    if (record.getMsgType() != ChatRecord::MsgType::TEXT ||
+        extra.find("video_call") == std::string::npos) return;
+
+    Json::Value call;
+    if (!parseObject(extra, call) || call["kind"] != "video_call" ||
+        !call["outcome"].isString()) return;
+    // The authenticated envelope is authoritative for redial.
+    call["callerId"] = record.getSendUserId();
+    call["peerId"] = record.getReceiveId();
+    Json::Value body;
+    body["text"] = record.getMsgContent();
+    body["call"] = call;
+    Json::StreamWriterBuilder writer;
+    writer["indentation"] = "";
+    record.setMsgContent(Json::writeString(writer, body));
+    record.setExtendInfo(std::string(callBodyMarker));
+}
+
+void writePrivateBody(const ChatRecord& record, Json::Value& item)
+{
+    item["content"] = record.getMsgContent();
+    item["extendInfo"] = record.getExtendInfo();
+    // MySQL JSON columns can normalize whitespace in the marker.
+    if (record.getExtendInfo() != callBodyMarker)
+    {
+        Json::Value marker;
+        const auto& extra = record.getExtendInfo();
+        if (extra.find("\"vc\"") == std::string::npos ||
+            !parseObject(extra, marker) || marker["vc"] != 1) return;
+    }
+
+    Json::Value body;
+    if (!parseObject(record.getMsgContent(), body) || !body["text"].isString() ||
+        !body["call"].isObject() || body["call"]["kind"] != "video_call") return;
+    Json::StreamWriterBuilder writer;
+    writer["indentation"] = "";
+    item["content"] = body["text"];
+    item["extendInfo"] = Json::writeString(writer, body["call"]);
+}
+
 int toClientMessageType(int serverType)
 {
     // Dart MessageType: text=0, image=1, video=2, audio=3...
@@ -16,9 +74,6 @@ int toClientMessageType(int serverType)
     }
 }
 }
-#include <json/json.h>
-#include "ChatRecoedModel.h"
-#include"ChatDao.h"
 Json::Value ChatService::getConversions(const Json::Value& userInfo)
 {
     Json::Value result;
@@ -196,6 +251,7 @@ Json::Value ChatService::insertChatRecord(const Json::Value& chatRecord)
     conv.setUser1isVaild(1);
     conv.setUser2isValid(1);
 
+    packPrivateCall(rec);
     if (dao.insertChatRecordAndUpdateConversation(rec, conv))
     {
         result["code"] = 100;
@@ -310,11 +366,10 @@ Json::Value ChatService::getunReadMessage(const Json::Value& jsonMsg)
         item["receiverName"] = c.getReceiveId();
         item["timestamp"] = c.getSendTime();
         item["msgId"] = c.getMsgId();
-        item["content"] = c.getMsgContent();
+        writePrivateBody(c, item);
         item["messageType"] = toClientMessageType(static_cast<int>(c.getMsgType()));
         item["messageStatus"] = (int)c.getMsgStatus();
         item["conversationId"] = c.getSessionId();
-        item["extendInfo"] = c.getExtendInfo();
 
         arr.append(item);
     }
@@ -339,11 +394,10 @@ Json::Value ChatService::getRecentChatRecords(const Json::Value& jsonMsg)
         item["receiverName"] = c.getReceiveId();
         item["timestamp"] = c.getSendTime();
         item["msgId"] = c.getMsgId();
-        item["content"] = c.getMsgContent();
+        writePrivateBody(c, item);
         item["messageType"] = toClientMessageType(static_cast<int>(c.getMsgType()));
         item["messageStatus"] = (int)c.getMsgStatus();
         item["conversationId"] = c.getSessionId();
-        item["extendInfo"] = c.getExtendInfo();
 
         arr.append(item);
     }
