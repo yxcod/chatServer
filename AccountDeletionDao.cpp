@@ -100,6 +100,8 @@ AccountDeletionResult AccountDeletionDao::deleteAccount(
         executeForUser(*connection,
             "DELETE FROM userLocation WHERE userName = ?", userName);
         executeForUser(*connection,
+            "DELETE FROM gameHistory WHERE ownerUserName = ?", userName);
+        executeForUser(*connection,
             "DELETE FROM pushDeviceRegistration WHERE userName = ?", userName);
 
         executeForUserTwice(*connection,

@@ -199,6 +199,10 @@
     <ClInclude Include="GroupResourceController.h"><Filter>源文件\Control</Filter></ClInclude>
     <ClInclude Include="GroupResourceDao.h"><Filter>源文件\Mapper</Filter></ClInclude>
     <ClInclude Include="GameRoomService.h"><Filter>源文件\Service</Filter></ClInclude>
+    <ClInclude Include="GameHistoryController.h"><Filter>源文件\Control</Filter></ClInclude>
+    <ClInclude Include="GameHistoryDao.h"><Filter>源文件\Mapper</Filter></ClInclude>
+    <ClInclude Include="GameHistoryService.h"><Filter>源文件\Service</Filter></ClInclude>
+    <ClInclude Include="GameHistoryModel.h"><Filter>源文件\Model</Filter></ClInclude>
     <ClInclude Include="XiangqiRules.h"><Filter>源文件\Service</Filter></ClInclude>
     <ClInclude Include="Mahjong.h"><Filter>源文件\Service</Filter></ClInclude>
     <ClInclude Include="Arena.h"><Filter>源文件\Service</Filter></ClInclude>
@@ -250,6 +254,9 @@
     <ClCompile Include="GroupResourceController.cpp"><Filter>源文件\Control</Filter></ClCompile>
     <ClCompile Include="GroupResourceDao.cpp"><Filter>源文件\Mapper</Filter></ClCompile>
     <ClCompile Include="GameRoomService.cpp"><Filter>源文件\Service</Filter></ClCompile>
+    <ClCompile Include="GameHistoryController.cpp"><Filter>源文件\Control</Filter></ClCompile>
+    <ClCompile Include="GameHistoryDao.cpp"><Filter>源文件\Mapper</Filter></ClCompile>
+    <ClCompile Include="GameHistoryService.cpp"><Filter>源文件\Service</Filter></ClCompile>
     <ClCompile Include="XiangqiRules.cpp"><Filter>源文件\Service</Filter></ClCompile>
     <ClCompile Include="Mahjong.cpp"><Filter>源文件\Service</Filter></ClCompile>
     <ClCompile Include="Arena.cpp"><Filter>源文件\Service</Filter></ClCompile>

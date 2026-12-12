@@ -13,6 +13,7 @@
 #include "UserSpaceController.h"
 #include "UserBlockController.h"
 #include "GroupResourceController.h"
+#include "GameHistoryController.h"
 #include "UserLocationController.h"
 #include "VoiceTranscriptionController.h"
 #include <cstdlib>

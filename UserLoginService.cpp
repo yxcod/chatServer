@@ -193,3 +193,15 @@ Json::Value UserLoginService::resetPassword(
 
 	return returnJson;
 }
+
+std::optional<std::string> UserLoginService::authenticatedAccount(
+    const drogon::HttpRequestPtr& request) const
+{
+    const auto token = tokenUtil->extractBearerToken(request);
+    if (!token) return std::nullopt;
+    // parsePayload verifies the signature, expiry and active session version.
+    const auto payload = tokenUtil->parsePayload(*token);
+    const auto account = payload.find("userId");
+    if (account == payload.end() || account->second.empty()) return std::nullopt;
+    return account->second;
+}

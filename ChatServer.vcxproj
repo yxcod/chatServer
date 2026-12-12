@@ -190,6 +190,9 @@
     <ClCompile Include="GroupResourceController.cpp" />
     <ClCompile Include="GroupResourceDao.cpp" />
     <ClCompile Include="GameRoomService.cpp" />
+    <ClCompile Include="GameHistoryController.cpp" />
+    <ClCompile Include="GameHistoryDao.cpp" />
+    <ClCompile Include="GameHistoryService.cpp" />
     <ClCompile Include="XiangqiRules.cpp" />
     <ClCompile Include="Mahjong.cpp" />
     <ClCompile Include="Arena.cpp" />
@@ -272,6 +275,10 @@
     <ClInclude Include="GroupResourceController.h" />
     <ClInclude Include="GroupResourceDao.h" />
     <ClInclude Include="GameRoomService.h" />
+    <ClInclude Include="GameHistoryController.h" />
+    <ClInclude Include="GameHistoryDao.h" />
+    <ClInclude Include="GameHistoryService.h" />
+    <ClInclude Include="GameHistoryModel.h" />
     <ClInclude Include="XiangqiRules.h" />
     <ClInclude Include="Mahjong.h" />
     <ClInclude Include="Arena.h" />

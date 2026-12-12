@@ -3,6 +3,7 @@
 #include "EncryptUtil.h"
 #include "JwtTokenUtil.h"
 #include <filesystem>
+#include <optional>
 class UserLoginService {
 public:
 	// 构造函数：注入 DAO 层和工具类（依赖注入，便于测试和扩展）
@@ -10,6 +11,7 @@ public:
 
 	// 析构函数（默认）
 	~UserLoginService() = default;
+	std::optional<std::string> authenticatedAccount(const drogon::HttpRequestPtr& request) const;
 	//注册
 	Json::Value registerUser(const std::string& account, const std::string& password);
 	//登录

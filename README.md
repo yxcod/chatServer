@@ -51,3 +51,19 @@ Keep the matching `.pdb` file beside the deployed executable. When reporting a
 crash, first provide the crash `.log` and the latest `chat-server` runtime log.
 If the text stack is incomplete, also provide the matching `.dmp`, `.pdb`, and
 the Git commit ID.
+
+## Game history
+
+Run [sql/game_history.sql](sql/game_history.sql) on the application's MySQL
+schema **before** deploying the server. Account deletion also uses this table.
+No new environment variables are required.
+
+`POST /api/games/history/sync` uses the active bearer session. The JSON body
+contains `userName` (must match the session), `game` (arena, gomoku or xiangqi),
+`records` (upserts) and `removed` (match IDs). Send empty arrays to restore.
+Each array accepts at most 200 items. Successful responses have `code` 100,
+`game` and the newest 200 `records` for this player and game. Match IDs are
+unique within that scope. Each record contains `id`, `at` (Unix milliseconds),
+`mode`, `outcome`, `opponent`, `mine`, `rival`, `score` and `detail`.
+The endpoint backs up personal match summaries reported by the app. No chat,
+avatars or game inputs are needed. These summaries are unsuitable for ranking.
