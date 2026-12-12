@@ -617,6 +617,8 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
             [] { return drogon::utils::getUuid(); });
         conn->send(jsonString(result.reply));
         if (!result.recipients.empty()) sendToUsers(result.recipients, result.update);
+        for (const auto& item : result.personalUpdates)
+            sendToUsers({item.first}, item.second);
         return;
     }
 

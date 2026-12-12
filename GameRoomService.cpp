@@ -1,5 +1,7 @@
 #include "GameRoomService.h"
 #include "XiangqiRules.h"
+#include "Mahjong.h"
+#include <memory>
 #include <algorithm>
 #include <chrono>
 #include <mutex>
@@ -51,12 +53,13 @@ std::string gomoku(Json::Value& state, int seat, const Json::Value& input, bool&
     if (moves.size() == board.size()) over = true;
     return {};
 }
-const std::unordered_map<std::string, Rules> catalog{{"gomoku", {2, gomoku}}, {"xiangqi", {2, applyXiangqi}}};
+const std::unordered_map<std::string, Rules> catalog{{"gomoku", {2, gomoku}}, {"xiangqi", {2, applyXiangqi}}, {"mahjong", {4, nullptr}}};
 
 struct Room {
     std::string id, game, phase = "waiting";
     int revision = 1;
     std::vector<Seat> players;
+    std::unique_ptr<mahjong::Table> table;
     Json::Value state{Json::objectValue};
     Json::Value chat{Json::arrayValue};
     Clock::time_point touched = Clock::now();
@@ -66,7 +69,7 @@ struct Room {
         return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-turnStart).count();
     }
     bool active() const { return phase == "waiting" || phase == "playing"; }
-    Json::Value snapshot(bool detail) const {
+    Json::Value snapshot(const std::string& viewer) const {
         Json::Value out;
         out["roomId"] = id;
         out["game"] = game;
@@ -74,7 +77,9 @@ struct Room {
         out["revision"] = revision;
         out["capacity"] = catalog.at(game).seats;
         out["count"] = static_cast<int>(players.size());
-        if (detail) {
+        auto who = std::find_if(players.begin(),players.end(),
+            [&](const Seat& seat){ return seat.user == viewer; });
+        if (who != players.end()) {
             out["players"] = Json::arrayValue;
             for (const auto& seat : players) {
                 Json::Value p;
@@ -82,7 +87,11 @@ struct Room {
                 p["ready"] = seat.ready;
                 out["players"].append(p);
             }
-            out["state"] = state;
+            out["state"] = table ? table->view(static_cast<int>(who-players.begin())) : state;
+            if (table && state.isMember("leftBy")) {
+                out["state"]["leftBy"] = state["leftBy"];
+                out["state"]["started"] = true;
+            }
             if (phase == "playing") {
                 out["state"]["elapsedMs"] = state.isMember("undo") ?
                     state["undo"]["pausedMs"] : Json::Value(elapsed());
@@ -118,7 +127,7 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& q,
             const auto& r = it->second;
             if (r.active() && r.players.front().user == user) {
                 if (r.game != q["game"].asString()) return fail("busy");
-                reply["room"] = r.snapshot(true);
+                reply["room"] = r.snapshot(user);
                 return result;
             }
             ++it;
@@ -141,7 +150,7 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& q,
     auto& r = it->second;
     const auto& rules = catalog.at(r.game);
     auto member = std::find_if(r.players.begin(),r.players.end(),[&](const Seat& p){return p.user == user;});
-    if (op == "summary") { reply["room"] = r.snapshot(false); return result; }
+    if (op == "summary") { reply["room"] = r.snapshot(""); return result; }
     if (op == "join" && member == r.players.end()) {
         if (!r.active()) return fail("ended");
         if (static_cast<int>(r.players.size()) >= rules.seats) return fail("full");
@@ -149,6 +158,12 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& q,
         changed = true;
     } else if (member == r.players.end()) {
         return fail("not_member");
+    } else if (r.table && r.phase == "playing" && (op == "sync" || op == "action") &&
+               r.elapsed() >= (r.table->responding() ? 10000 : 30000)) {
+        r.table->timeout();
+        r.turnStart = Clock::now();
+        if (r.table->finished()) r.phase = "finished";
+        changed = true;
     } else if (op == "boardSize") {
         if (r.game != "gomoku" || r.phase != "waiting" || member != r.players.begin()) return fail("phase");
         if (!q["size"].isInt()) return fail("invalid");
@@ -169,13 +184,17 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& q,
         }
         if (static_cast<int>(r.players.size()) == rules.seats &&
             std::all_of(r.players.begin(), r.players.end(), [](const Seat& s){return s.ready;})) {
+            if (r.game == "mahjong") {
+                r.table = std::make_unique<mahjong::Table>();
+                r.table->start();
+            }
             r.phase = "playing";
             r.turnStart = Clock::now();
             r.state["allowUndo"] =
                 std::all_of(r.players.begin(), r.players.end(), [](const Seat& s){return s.supportsUndo;});
         }
     } else if (op == "undoRequest" || op == "undoAnswer") {
-        if (r.phase != "playing" || !r.state["allowUndo"].asBool()) return fail("phase");
+        if (r.table || r.phase != "playing" || !r.state["allowUndo"].asBool()) return fail("phase");
         auto& state = r.state;
         auto& moves = state["moves"];
         const int seat = static_cast<int>(member-r.players.begin());
@@ -208,6 +227,14 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& q,
             state["undoResult"] = result;
             state.removeMember("undo");
         }
+        changed = true;
+    } else if (op == "action" && r.table) {
+        if (r.phase != "playing") return fail("phase");
+        if (q["revision"] != r.revision) return fail("stale");
+        if (!r.table->play(static_cast<int>(member-r.players.begin()), q["action"]))
+            return fail("invalid");
+        r.turnStart = Clock::now();
+        if (r.table->finished()) r.phase = "finished";
         changed = true;
     } else if (op == "action") {
         if (r.phase != "playing") return fail("phase");
@@ -250,8 +277,14 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& q,
     }
     if (r.active() || changed) r.touched = Clock::now();
     if (changed) ++r.revision;
-    reply["room"] = r.snapshot(true);
-    if (changed) {
+    reply["room"] = r.snapshot(user);
+    if (changed && r.table) {
+        for (const auto& seat : r.players) {
+            auto& update = result.personalUpdates[seat.user];
+            update["type"] = "gameUpdate";
+            update["room"] = r.snapshot(seat.user);
+        }
+    } else if (changed) {
         result.update["type"] = "gameUpdate";
         result.update["room"] = reply["room"];
         for (const auto& p : r.players) result.recipients.insert(p.user);
