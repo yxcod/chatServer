@@ -7,6 +7,8 @@
 
 // A reply goes only to the requester. A committed revision also goes to the players.
 struct GameRoomResult {
+    // Only the transition into playing schedules a new real-time clock.
+    std::string startArena;
     Json::Value reply;
     Json::Value update;
     std::unordered_map<std::string, Json::Value> personalUpdates;
@@ -15,3 +17,7 @@ struct GameRoomResult {
 
 GameRoomResult handleGameRoom(const std::string& user, const Json::Value& request,
                               const std::function<std::string()>& newId);
+
+// Live inputs do not contend with chat commands or require a room revision.
+bool arenaInput(const std::string& user, const Json::Value& input);
+GameRoomResult advanceArena(const std::string& id);

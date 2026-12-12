@@ -138,6 +138,16 @@ void sendToUsers(const std::unordered_set<std::string>& userIds,
     for (const auto& recipient : recipients) recipient->send(payload);
 }
 
+void scheduleArena(const std::string& id)
+{
+    app().getLoop()->runAfter(0.05, [id]() {
+        const auto frame = advanceArena(id);
+        if (frame.recipients.empty()) return;
+        sendToUsers(frame.recipients, frame.update);
+        if (frame.update["type"] == "arenaFrame") scheduleArena(id);
+    });
+}
+
 void sendPrivacyDestroy(const PrivacyMessageState& state,
                         const std::unordered_set<std::string>& userIds,
                         const std::string& reason)
@@ -611,11 +621,17 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
 
     const std::string msgType = jsonMsg["type"].asString();
 
+    if (msgType == "arenaInput")
+    {
+        arenaInput(connectedUserName(conn), jsonMsg);
+        return;
+    }
     if (msgType == "gameRoom")
     {
         const auto result = handleGameRoom(connectedUserName(conn), jsonMsg,
             [] { return drogon::utils::getUuid(); });
         conn->send(jsonString(result.reply));
+        if (!result.startArena.empty()) scheduleArena(result.startArena);
         if (!result.recipients.empty()) sendToUsers(result.recipients, result.update);
         for (const auto& item : result.personalUpdates)
             sendToUsers({item.first}, item.second);

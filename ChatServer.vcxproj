@@ -192,6 +192,7 @@
     <ClCompile Include="GameRoomService.cpp" />
     <ClCompile Include="XiangqiRules.cpp" />
     <ClCompile Include="Mahjong.cpp" />
+    <ClCompile Include="Arena.cpp" />
     <ClCompile Include="GroupService.cpp">
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
@@ -273,6 +274,7 @@
     <ClInclude Include="GameRoomService.h" />
     <ClInclude Include="XiangqiRules.h" />
     <ClInclude Include="Mahjong.h" />
+    <ClInclude Include="Arena.h" />
     <ClInclude Include="GroupResourceModel.h" />
     <ClInclude Include="FileService.h" />
     <ClInclude Include="FriendController.h" />

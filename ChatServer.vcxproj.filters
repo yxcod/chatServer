@@ -201,6 +201,7 @@
     <ClInclude Include="GameRoomService.h"><Filter>源文件\Service</Filter></ClInclude>
     <ClInclude Include="XiangqiRules.h"><Filter>源文件\Service</Filter></ClInclude>
     <ClInclude Include="Mahjong.h"><Filter>源文件\Service</Filter></ClInclude>
+    <ClInclude Include="Arena.h"><Filter>源文件\Service</Filter></ClInclude>
     <ClInclude Include="GroupResourceModel.h"><Filter>源文件\Model</Filter></ClInclude>
     <ClInclude Include="UserLocationController.h"><Filter>源文件\Control</Filter></ClInclude>
     <ClInclude Include="UserLocationDao.h"><Filter>源文件\Mapper</Filter></ClInclude>
@@ -251,6 +252,7 @@
     <ClCompile Include="GameRoomService.cpp"><Filter>源文件\Service</Filter></ClCompile>
     <ClCompile Include="XiangqiRules.cpp"><Filter>源文件\Service</Filter></ClCompile>
     <ClCompile Include="Mahjong.cpp"><Filter>源文件\Service</Filter></ClCompile>
+    <ClCompile Include="Arena.cpp"><Filter>源文件\Service</Filter></ClCompile>
     <ClCompile Include="UserLocationController.cpp"><Filter>源文件\Control</Filter></ClCompile>
     <ClCompile Include="UserLocationDao.cpp"><Filter>源文件\Mapper</Filter></ClCompile>
     <ClCompile Include="UserLoginService.cpp">
