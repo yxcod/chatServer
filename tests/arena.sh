@@ -200,6 +200,35 @@ int main(){
     assert(stagger.view()["fighters"][0]["resist"].asInt()>0);
     run(stagger,6,0,Up|Strike);
     assert(stagger.view()["fighters"][0]["pose"]!=Launched);
+    // A block arriving after impact must produce precisely the same state
+    // as an on-time block, including a tap/release and the other seat's inputs.
+    Timeline prompt(0,1), delayed(0,1);
+    for (auto* game : {&prompt,&delayed}) {
+        for (int i=0;i<countdown;++i) game->step();
+        for (int i=0;i<39;++i) {
+            game->input(0,Right,i+1,game->ticks());
+            game->input(1,Left,i+1,game->ticks());
+            game->step();
+        }
+    }
+    const int impact=prompt.ticks();
+    for(auto* game:{&prompt,&delayed}){
+        assert(game->input(0,Strike,40,impact));
+        assert(game->input(0,0,41,impact));
+        assert(game->input(1,0,40,impact));
+        if(game==&prompt)assert(game->input(1,Right,41,impact));
+        for(int n=0;n<7;n++)game->step();
+    }
+    assert(delayed.view()["fighters"][1]["hp"].asInt()<prompt.view()["fighters"][1]["hp"].asInt());
+    assert(delayed.input(1,Right,41,impact));
+    assert(delayed.view(true)==prompt.view(true));
+    assert(!delayed.input(1,Strike,41,impact));
+    assert(delayed.view()["fighters"][1]["blocked"].asBool());
+    for(int i=0;i<24;++i)delayed.step();
+    assert(delayed.input(1,0,42,0));
+    assert(delayed.view()["fighters"][1]["lastInput"].asInt()==delayed.ticks()-Timeline::window);
+    assert(delayed.input(1,0,43,2000000));
+    assert(delayed.view()["fighters"][1]["lastInput"].asInt()==delayed.ticks());
     Match tank(2,4);
     run(tank,endTick);
     assert(tank.view()["roundWinner"]==-1);
@@ -278,6 +307,11 @@ int main(){
     const auto fullSize=Json::writeString(writer,mixed).size();
     assert(packedSize*2 < fullSize);
     std::cout<<"Arena compact JSON bytes: "<<packedSize<<" vs "<<fullSize<<std::endl;
+    hello["rollback"]=1;
+    handleGameRoom("a",hello,[]{return "unused";});
+    assert(!nextFrame()["state"].isMember("replay"));
+    handleGameRoom("b",hello,[]{return "unused";});
+    assert(nextFrame()["state"]["replay"]["extra"].size()==6);
     // Rejoining with a legacy client restores full object broadcasts.
     req("b","sync");
     assert(nextFrame()["state"]["fighters"].size()==2);

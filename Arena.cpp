@@ -348,3 +348,85 @@ Json::Value Match::view() const {
     return out;
 }
 }
+
+namespace arena {
+Timeline::Timeline(int a, int b) : current(a,b) {
+    history.push_back({current,{}});
+}
+
+bool Timeline::input(int seat, int keys, int seq, int at) {
+    if (over() || current.roundWinner != -2 || seat < 0 || seat > 1) return false;
+    if (at >= 0) {
+        if (seq <= 0 || (seq <= lastSeq[seat] && !(lastSeq[seat] > 2147483600 && seq < 64)))
+            return false;
+
+    } else {
+        at = ticks(); // old clients have no clock estimate
+    }
+    // A client never advances the clock, rewrites an earlier input of its own,
+    // moves before the countdown or changes an already committed round result.
+    const int first = history.front().before.ticks();
+    at = std::clamp(at, std::max(first, lastAt[seat]), ticks());
+    const int slot = at - first;
+    auto& edges = history[slot].inputs;
+    if (edges.size() >= 32) return false;
+    if (seq > 0) lastSeq[seat] = seq;
+    lastAt[seat] = at;
+    edges.push_back({seat, keys, seq});
+    if (at == ticks()) {
+        current.input(seat, keys, seq);
+        return true;
+    }
+    // Restore the pre-input state and replay each subsequent step in order.
+    // No notifications, room revisions or persistence occur during replay.
+    const int end = ticks();
+    current = history[slot].before;
+    for (int i = slot; i <= end-first; ++i) {
+        history[i].before = current;
+        for (const auto& e : history[i].inputs) current.input(e.seat,e.keys,e.seq);
+        if (i < end-first) current.step();
+        if (current.over()) {
+            // A retroactive KO must not move the published network clock back.
+            current.tick = end + 1;
+            break;
+        }
+    }
+    return true;
+}
+
+void Timeline::step() {
+    if (over()) return;
+    current.step();
+    if (current.roundTick <= countdown || current.roundWinner != -2) {
+        history.clear();
+        if (current.roundTick == 0) lastSeq.fill(0);
+    }
+    history.push_back({current,{}});
+    if (history.size() > window+1) history.pop_front();
+}
+
+Json::Value Timeline::view(bool rollback) const {
+    auto state = current.view();
+    if (!rollback || current.roundWinner != -2) return state;
+    // Supplement the legacy snapshot with the remaining deterministic state.
+    auto& replay = state["replay"];
+    replay["draws"] = current.draws;
+    for (const auto& f : current.fighters) {
+        replay["extra"].append(f.orbDamage);
+        replay["extra"].append(f.pressureUntil);
+        replay["extra"].append(f.pressed);
+    }
+    // Include recent input edges for re-simulation across skipped snapshots.
+    for (const auto& frame : history) {
+        for (const auto& e : frame.inputs) {
+            Json::Value row(Json::arrayValue);
+            row.append(frame.before.ticks());
+            row.append(e.seat);
+            row.append(e.keys);
+            row.append(e.seq);
+            replay["edges"].append(std::move(row));
+        }
+    }
+    return state;
+}
+}

@@ -21,6 +21,7 @@ struct Fighter {
 };
 
 class Match {
+    friend class Timeline;
 public:
     Match(int first, int second);
     void input(int seat, int keys, int sequence = 0);
@@ -36,5 +37,29 @@ private:
     int nextRound = 0;
     void resetRound(int first, int second);
     void move(Fighter& f, int facing);
+};
+}
+
+#include <deque>
+#include <vector>
+
+namespace arena {
+// Tick t is the state after t steps. Inputs stamped t act on step t+1.
+// Retain both seats' ordered edges so a tap and release cannot cancel out.
+class Timeline {
+public:
+    static constexpr int window = 8;
+    Timeline(int a, int b);
+    bool input(int seat, int keys, int sequence, int at);
+    void step();
+    Json::Value view(bool rollback = false) const;
+    bool over() const { return current.over(); }
+    int ticks() const { return current.ticks(); }
+private:
+    struct Edge { int seat, keys, seq; };
+    struct Frame { Match before; std::vector<Edge> inputs; };
+    Match current;
+    std::deque<Frame> history;
+    std::array<int,2> lastAt{}, lastSeq{};
 };
 }

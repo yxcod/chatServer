@@ -11,7 +11,7 @@
 
 namespace {
 using Clock = std::chrono::steady_clock;
-struct Seat { std::string user; bool ready = false; bool supportsUndo = false; int fighter = 0; bool arenaStream = false; };
+struct Seat { std::string user; bool ready = false; bool supportsUndo = false; int fighter = 0; bool arenaStream = false; bool rollback = false; };
 
 struct Rules {
     int seats;
@@ -61,9 +61,12 @@ struct Room {
     int revision = 1;
     std::vector<Seat> players;
     std::unique_ptr<mahjong::Table> table;
-    std::unique_ptr<arena::Match> match;
+    std::unique_ptr<arena::Timeline> match;
     int lastFrame = -2;
     bool inputChanged = false;
+    bool rollback() const {
+        return players.size() == 2 && players[0].rollback && players[1].rollback;
+    }
     Json::Value state{Json::objectValue};
     Json::Value chat{Json::arrayValue};
     Clock::time_point touched = Clock::now();
@@ -192,7 +195,10 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& q,
         if (!member->ready) {
             member->ready = true;
             member->supportsUndo = q["rulesVersion"] == 2;
-            if (r.game == "arena") member->arenaStream = q["arenaStream"] == 1;
+            if (r.game == "arena") {
+                member->arenaStream = q["arenaStream"] == 1;
+                member->rollback = q["rollback"] == 1;
+            }
             changed = true;
         }
         if (static_cast<int>(r.players.size()) == rules.seats &&
@@ -202,8 +208,8 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& q,
                 r.table->start();
             }
             if (r.game == "arena") {
-                r.match = std::make_unique<arena::Match>(r.players[0].fighter, r.players[1].fighter);
-                r.state = r.match->view();
+                r.match = std::make_unique<arena::Timeline>(r.players[0].fighter, r.players[1].fighter);
+                r.state = r.match->view(r.rollback());
                 result.startArena = r.id;
             }
             r.phase = "playing";
@@ -299,7 +305,10 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& q,
         return fail("invalid");
     }
     // Negotiate only with a known room member. Old apps keep the object format.
-    if (r.match && op == "sync") member->arenaStream = q["arenaStream"] == 1;
+    if (r.match && op == "sync") {
+        member->arenaStream = q["arenaStream"] == 1;
+        member->rollback = q["rollback"] == 1;
+    }
     if (r.active() || changed) r.touched = Clock::now();
     if (changed) ++r.revision;
     reply["room"] = r.snapshot(user);
@@ -331,7 +340,9 @@ bool arenaInput(const std::string& user, const Json::Value& q) {
     if (!room.match || room.phase != "playing") return false;
     for (int i = 0; i < 2; ++i) {
         if (room.players[i].user != user) continue;
-        room.match->input(i, keys, seq);
+        if (q.isMember("at") && (!q["at"].isInt() || q["at"].asInt() < 0)) return false;
+        const int at = room.rollback() ? q.get("at", -1).asInt() : -1;
+        if (!room.match->input(i, keys, seq, at)) return false;
         room.inputChanged = true;
         return true;
     }
@@ -352,6 +363,7 @@ Json::Value streamState(const Json::Value& state) {
     Json::Value out;
     for (const auto key : {"tick","round","roundTick","roundWinner","winnerSeat","score"})
         out[key] = state[key];
+    if (state.isMember("replay")) out["replay"] = state["replay"];
     for (const auto& fighter : state["fighters"]) {
         Json::Value values(Json::arrayValue);
         for (const auto key : fields) values.append(fighter[key]);
@@ -374,12 +386,12 @@ GameRoomResult advanceArena(const std::string& id) {
     frame.arenaActive = true;
     // Do not retransmit an unchanged tick. Sample input at 60 Hz while
     // retaining the two-tick broadcast cadence between input edges.
-    if (target <= room.lastFrame ||
-        (!room.inputChanged && target - room.lastFrame < 2)) return frame;
+    if (!match.over() && (target <= room.lastFrame ||
+        (!room.inputChanged && target - room.lastFrame < 2))) return frame;
     while (match.ticks() < target && !match.over()) match.step();
     room.inputChanged = false;
     room.lastFrame = match.ticks();
-    room.state = match.view();
+    room.state = match.view(room.rollback());
     for (const auto& seat : room.players) frame.recipients.insert(seat.user);
     if (match.over()) {
         frame.arenaActive = false;
