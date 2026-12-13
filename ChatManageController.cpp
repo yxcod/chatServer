@@ -84,7 +84,7 @@ bool bindGame(const WebSocketConnectionPtr& conn, const Json::Value& q) {
         previous = link.socket.lock();
         link.grant.clear();
         conn->setContext(std::make_shared<Identity>(Identity{lane, user}));
-        conn->send(std::string(R"({"type":"gameBound"})"));
+        conn->send(std::string(R"({"type":"gameBound","peerVersion":1})"));
         link.socket = conn;
     }
     if (previous) previous->shutdown();
@@ -204,13 +204,15 @@ void sendToUsers(const std::unordered_set<std::string>& userIds,
             if (it != onlineUsers.end() && it->second && it->second->connected())
             {
                 auto target = it->second;
+                const bool signal = event["type"] == "gameSignal";
                 auto game = gameLinks.find(userId);
                 if (game != gameLinks.end() &&
-                    (event["type"] == "arenaFrame" || event["type"] == "gameUpdate")) {
-                    const auto& link = game->second[event["type"] == "arenaFrame" ? 1 : 0];
+                    (signal || event["type"] == "arenaFrame" || event["type"] == "gameUpdate")) {
+                    const auto& link = game->second[event["type"] == "gameUpdate" ? 0 : 1];
                     if (auto socket = link.socket.lock(); socket && socket->connected()) target = socket;
                 }
-                recipients.push_back(target);
+                // Never expose SDP or ICE addresses to chat listeners.
+                if (!signal || target != it->second) recipients.push_back(target);
             }
         }
     }
@@ -733,6 +735,12 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
     const std::string msgType = jsonMsg["type"].asString();
     if (msgType == "gameGrant") {
         issueGrant(conn, jsonMsg);
+        return;
+    }
+    if (msgType == "gameSignal") {
+        if (identity->lane != Stream || message.size() > 16384) return;
+        const auto result = gameSignal(connectedUserName(conn), jsonMsg);
+        if (!result.recipients.empty()) sendToUsers(result.recipients, result.update);
         return;
     }
     if (identity->lane != Chat) {

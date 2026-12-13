@@ -312,11 +312,32 @@ int main(){
     assert(!nextFrame()["state"].isMember("replay"));
     handleGameRoom("b",hello,[]{return "unused";});
     assert(nextFrame()["state"]["replay"]["extra"].size()==6);
+    Json::Value signal;
+    signal["roomId"]="arena";signal["kind"]="offer";signal["data"]="{}";
+    signal["to"]="c";
+    assert(gameSignal("c", signal).recipients.empty());
+    assert(gameSignal("b", signal).recipients.empty());
+    auto routed=gameSignal("a",signal);
+    assert(routed.recipients.size()==1&&routed.recipients.count("b"));
+    assert(routed.update["from"]==0&&!routed.update.isMember("to"));
+    signal["data"]=std::string(13000,'x');
+    assert(gameSignal("a",signal).recipients.empty());
+    signal["kind"]="lease";signal["data"]="on";
+    for(auto u:{"a","b"})assert(gameSignal(u,signal).recipients.empty());
+    std::this_thread::sleep_for(std::chrono::milliseconds(22));
+    auto checkpoint=advanceArena("arena");
+    assert(checkpoint.arenaActive&&checkpoint.recipients.empty());
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    assert(advanceArena("arena").recipients.size()==2);
+    signal["data"]="off";
+    gameSignal("a",signal);
+    nextFrame();
     // Rejoining with a legacy client restores full object broadcasts.
     req("b","sync");
     assert(nextFrame()["state"]["fighters"].size()==2);
     auto closed=req("b","leave");
     assert(closed.update["room"]["state"]["winnerSeat"]==0);
+    signal["kind"]="hello";assert(gameSignal("b",signal).recipients.empty());
     assert(advanceArena("arena").recipients.empty() && !arenaInput("b",input));
     std::cout<<"Arena combat, timing, arbitration and room checks passed\n";
 }

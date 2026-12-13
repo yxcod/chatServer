@@ -23,3 +23,6 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& reques
 // Live inputs do not contend with chat commands or require a room revision.
 bool arenaInput(const std::string& user, const Json::Value& input);
 GameRoomResult advanceArena(const std::string& id);
+
+// Return only the other active seat. Never trust a destination from a client.
+GameRoomResult gameSignal(const std::string& user, const Json::Value& request);

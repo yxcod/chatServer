@@ -64,6 +64,10 @@ struct Room {
     std::unique_ptr<arena::Timeline> match;
     int lastFrame = -2;
     bool inputChanged = false;
+    // Short leases restore normal relay cadence even after an unclean disconnect.
+    std::array<Clock::time_point,2> peerUntil{};
+    std::array<Clock::time_point,2> signalStart{};
+    std::array<int,2> signalCount{};
     bool rollback() const {
         return players.size() == 2 && players[0].rollback && players[1].rollback;
     }
@@ -326,6 +330,42 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& q,
     return result;
 }
 
+GameRoomResult gameSignal(const std::string& user, const Json::Value& q) {
+    GameRoomResult out;
+    if (user.empty() || !q.isObject() || !q["roomId"].isString() ||
+        !q["kind"].isString() || !q["data"].isString()) return out;
+    const auto kind = q["kind"].asString();
+    const auto data = q["data"].asString();
+    if (data.size() > 12288 || (kind != "hello" && kind != "offer" &&
+        kind != "answer" && kind != "ice" && kind != "failed" &&
+        kind != "lease")) return out;
+    std::lock_guard<std::mutex> guard(roomMutex);
+    const auto it = rooms.find(q["roomId"].asString());
+    if (it == rooms.end()) return out;
+    auto& r = it->second;
+    if (r.phase != "playing" || r.players.size() != 2 || !r.match || !r.rollback())
+        return out;
+    const int i = r.players[0].user == user ? 0 : r.players[1].user == user ? 1 : -1;
+    if (i < 0 || (kind == "offer" && i != 0) || (kind == "answer" && i != 1)) return out;
+    const auto now = Clock::now();
+    if (now - r.signalStart[i] >= std::chrono::seconds(5)) {
+        r.signalStart[i] = now;
+        r.signalCount[i] = 0;
+    }
+    if (++r.signalCount[i] > 96) return out;
+    if (kind == "lease") {
+        r.peerUntil[i] = data == "on" ? now + std::chrono::seconds(3) : now;
+        return out;
+    }
+    out.recipients.insert(r.players[1-i].user);
+    out.update["type"] = "gameSignal";
+    out.update["roomId"] = r.id;
+    out.update["from"] = i;
+    out.update["kind"] = kind;
+    out.update["data"] = data;
+    return out;
+}
+
 bool arenaInput(const std::string& user, const Json::Value& q) {
     if (user.empty() || !q.isObject() || !q["roomId"].isString() || !q["keys"].isInt())
         return false;
@@ -386,8 +426,15 @@ GameRoomResult advanceArena(const std::string& id) {
     frame.arenaActive = true;
     // Do not retransmit an unchanged tick. Sample input at 60 Hz while
     // retaining the two-tick broadcast cadence between input edges.
-    if (!match.over() && (target <= room.lastFrame ||
-        (!room.inputChanged && target - room.lastFrame < 2))) return frame;
+    const bool peer = room.rollback() && start < room.peerUntil[0] && start < room.peerUntil[1];
+    const int cadence = peer ? 6 : (room.inputChanged ? 1 : 2);
+    if (!match.over() && target - room.lastFrame < cadence) {
+        // Direct players receive checkpoints at 10 Hz. Still adjudicate every
+        // tick, so inputs are never applied to a stale frame between broadcasts.
+        if (!peer) return frame;
+        while (match.ticks() < target && !match.over()) match.step();
+        if (!match.over()) return frame;
+    }
     while (match.ticks() < target && !match.over()) match.step();
     room.inputChanged = false;
     room.lastFrame = match.ticks();
