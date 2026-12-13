@@ -71,7 +71,7 @@ std::string pack(uint32_t n) {
 struct Session {
     std::string user, room, key, cookie;
     sockaddr_in peer{};
-    uint32_t received = 0, sent = 0;
+    uint32_t lastProbe = 0, lastInput = 0, sent = 0;
     int count = 0;
     bool receiving = false;
     Clock::time_point since{}, verified{}, checkpoint{}, challenged{};
@@ -123,16 +123,23 @@ class Service {
         if (entry == sessions.end()) return;
         auto& s = entry->second;
         const auto counter = word(data+16);
-        if (counter <= s.received) return;
+        // Input bursts must not invalidate the probe that renews the lease.
+        // Independently reject replays per type without allowing late probes
+        // from an old NAT endpoint to move the session back.
+        const bool probe = n==46 && data[20]=='P';
+        if (!probe && !(n==49 && data[20]=='I')) return;
+        const bool same = from.sin_addr.s_addr == s.peer.sin_addr.s_addr &&
+                          from.sin_port == s.peer.sin_port;
+        if (!same && (!probe || counter <= s.lastInput)) return;
+        auto& last = probe ? s.lastProbe : s.lastInput;
+        if (counter <= last) return;
         const auto tag = mac(s.key,std::string(data,n-16));
         if (tag.empty() || CRYPTO_memcmp(tag.data(),data+n-16,16)) return;
         const auto now = Clock::now();
         if (now-s.since >= 1s) {s.since=now; s.count=0;}
         if (++s.count > 120) return;
-        s.received = counter;
-        const bool same = from.sin_addr.s_addr == s.peer.sin_addr.s_addr &&
-                          from.sin_port == s.peer.sin_port;
-        if (n==46 && data[20]=='P') {
+        last = counter;
+        if (probe) {
             // Verify return reachability again on every NAT rebind. A single
             // spoofed datagram can never direct snapshots to another host.
             if (!same || now-s.challenged > 3s || s.cookie.empty()) {
@@ -140,6 +147,7 @@ class Service {
                 if (RAND_bytes(nonce,8)!=1) return;
                 s.cookie.assign(reinterpret_cast<const char*>(nonce),8);
                 s.peer = from;
+                if (s.lastInput < counter) s.lastInput = counter;
                 s.verified = {};
                 s.receiving = false;
             } else if (!CRYPTO_memcmp(s.cookie.data(),data+21,8)) {
@@ -149,7 +157,7 @@ class Service {
             }
             s.challenged = now;
             sendPacket(id,s,"A"+pack(counter)+s.cookie);
-        } else if (n==49 && data[20]=='I' && same && s.verified!=Clock::time_point{} &&
+        } else if (s.verified!=Clock::time_point{} &&
                    now-s.verified < 1200ms) {
             // Only ordered inputs for this seat, never client-supplied room IDs.
             const auto seq=word(data+21), at=word(data+25), keys=word(data+29);

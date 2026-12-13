@@ -82,15 +82,19 @@ ask('room')
 assert read()==b'Fframe'
 assert ask('room') and read()==b'Fframe'
 for i in [4,4,3]:send(i,b'I'+struct.pack('!III',1,3,8))
-send(5,ping)
-read()
-assert ask('count')==1
+# Input 6 overtakes probe 5. Both are authentic, duplicates must stay inert.
+send(6,b'I'+struct.pack('!III',1,3,8))
+send(5,b'P'+cookie+bytes(1))
+assert read()==b'A'+struct.pack('!I',5)+cookie
+assert ask('count')==2
+send(5,b'P'+cookie+bytes(1))
+silence()
 s.close()
 s=udp()
-send(6,b'P'+cookie+b'\1')
+send(7,b'P'+cookie+b'\1')
 assert read()[5:]!=cookie and not ask('room')
 ask('close')
-send(7,ping)
+send(8,ping)
 silence()
 p.stdin.close()
 assert p.wait()==0
