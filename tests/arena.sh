@@ -264,6 +264,7 @@ int main(){
     assert(mixed["state"]["fighters"][0]["ack"]==0);
     handleGameRoom("b", hello, []{return "unused";});
     auto stream=nextFrame();
+    assert(stream["serverMs"].isNumeric() && stream["serverMs"].asDouble()>=0);
     auto pair=stream["state"]["fightersV1"];
     assert(pair.size()==2 && !stream["state"].isMember("fighters"));
     assert(pair[1].size()==32 && pair[1][25]==12 && pair[1][26]==Left);

@@ -22,6 +22,7 @@ class ChatWSServer : public WebSocketController<ChatWSServer>
 public:
     WS_PATH_LIST_BEGIN
         WS_PATH_ADD("/api/chat");
+        WS_PATH_ADD("/api/game");
     WS_PATH_LIST_END
 
     // 提供获取实例的静态函数

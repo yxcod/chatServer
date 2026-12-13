@@ -362,6 +362,7 @@ Json::Value streamState(const Json::Value& state) {
 }
 
 GameRoomResult advanceArena(const std::string& id) {
+    const auto start = Clock::now();
     GameRoomResult frame;
     std::lock_guard<std::mutex> guard(roomMutex);
     const auto it = rooms.find(id);
@@ -393,6 +394,8 @@ GameRoomResult advanceArena(const std::string& id) {
         frame.update["roomId"] = id;
         const bool compact = room.players[0].arenaStream && room.players[1].arenaStream;
         frame.update["state"] = compact ? streamState(room.state) : room.state;
+        frame.update["serverMs"] =
+            std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count() / 1000.0;
     }
     return frame;
 }

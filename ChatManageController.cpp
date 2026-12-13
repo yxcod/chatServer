@@ -9,6 +9,8 @@
 #include "GroupMemberDao.h"
 #include "UserInfoDao.h"
 #include <algorithm>
+#include <chrono>
+#include <array>
 #include <filesystem>
 #include <unordered_set>
 
@@ -19,6 +21,76 @@ ChatWSServer* ChatWSServer::instance_ = nullptr;
 
 namespace
 {
+// Only authenticated chat sessions can issue short-lived, single-use grants.
+// The room channel carries reliable commands and results. The stream channel
+// connects the embedded engine directly and never receives chat or credentials.
+enum Lane { Chat, Room, Stream };
+struct Identity {
+    Lane lane = Chat;
+    std::string user;
+};
+struct GameLink {
+    std::string grant;
+    std::chrono::steady_clock::time_point expiry;
+    std::weak_ptr<drogon::WebSocketConnection> socket;
+};
+// Access only under connMutex. Removing the chat session invalidates both links.
+std::unordered_map<std::string, std::array<GameLink, 2>> gameLinks;
+
+void revokeLinks(const std::string& user) {
+    auto it = gameLinks.find(user);
+    if (it == gameLinks.end()) return;
+    for (const auto& link : it->second) {
+        if (auto socket = link.socket.lock()) {
+            app().getLoop()->queueInLoop([socket] { socket->shutdown(); });
+        }
+    }
+    gameLinks.erase(it);
+}
+
+void issueGrant(const WebSocketConnectionPtr& conn, const Json::Value& q) {
+    const auto identity = conn->getContext<Identity>();
+    if (!identity || identity->lane != Chat || !q["id"].isInt() ||
+        !(q["lane"] == "room" || q["lane"] == "stream")) return;
+    const auto grant = drogon::utils::secureRandomString(40);
+    {
+        std::lock_guard<std::mutex> guard(connMutex);
+        auto it = onlineUsers.find(identity->user);
+        if (it == onlineUsers.end() || it->second != conn) return;
+        auto& link = gameLinks[identity->user][q["lane"] == "stream" ? 1 : 0];
+        link.grant = grant;
+        link.expiry = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+    }
+    Json::Value reply;
+    reply["type"] = "gameGrant";
+    reply["id"] = q["id"];
+    reply["grant"] = grant;
+    conn->send(reply.toStyledString());
+}
+
+bool bindGame(const WebSocketConnectionPtr& conn, const Json::Value& q) {
+    if (q["type"] != "gameBind" || !q["user"].isString() || !q["grant"].isString() ||
+        !(q["lane"] == "room" || q["lane"] == "stream")) return false;
+    const auto user = q["user"].asString();
+    const Lane lane = q["lane"] == "stream" ? Stream : Room;
+    WebSocketConnectionPtr previous;
+    {
+        std::lock_guard<std::mutex> guard(connMutex);
+        auto it = gameLinks.find(user);
+        if (it == gameLinks.end()) return false;
+        auto& link = it->second[lane - 1];
+        if (link.grant.empty() || link.grant != q["grant"].asString() ||
+            std::chrono::steady_clock::now() >= link.expiry) return false;
+        previous = link.socket.lock();
+        link.grant.clear();
+        conn->setContext(std::make_shared<Identity>(Identity{lane, user}));
+        conn->send(std::string(R"({"type":"gameBound"})"));
+        link.socket = conn;
+    }
+    if (previous) previous->shutdown();
+    return true;
+}
+
 std::string jsonString(const Json::Value& value);
 int jsonInt(const Json::Value& value);
 
@@ -131,7 +203,14 @@ void sendToUsers(const std::unordered_set<std::string>& userIds,
             const auto it = onlineUsers.find(userId);
             if (it != onlineUsers.end() && it->second && it->second->connected())
             {
-                recipients.push_back(it->second);
+                auto target = it->second;
+                auto game = gameLinks.find(userId);
+                if (game != gameLinks.end() &&
+                    (event["type"] == "arenaFrame" || event["type"] == "gameUpdate")) {
+                    const auto& link = game->second[event["type"] == "arenaFrame" ? 1 : 0];
+                    if (auto socket = link.socket.lock(); socket && socket->connected()) target = socket;
+                }
+                recipients.push_back(target);
             }
         }
     }
@@ -305,12 +384,18 @@ bool markPrivacyMessageRead(const Json::Value& jsonMsg,
 
 std::string connectedUserName(const WebSocketConnectionPtr& conn)
 {
-    const auto user = conn->getContext<std::string>();
+    const auto user = conn->getContext<Identity>();
     if (!user) return {};
     std::lock_guard<std::mutex> lock(connMutex);
-    const auto it = onlineUsers.find(*user);
+    const auto it = onlineUsers.find(user->user);
+    if (user->lane != Chat) {
+        const auto game = gameLinks.find(user->user);
+        if (it == onlineUsers.end() || !it->second->connected() || game == gameLinks.end() ||
+            game->second[user->lane - 1].socket.lock() != conn) return {};
+        return user->user;
+    }
     // A superseded socket can still have pending callbacks.
-    return it != onlineUsers.end() && it->second == conn ? *user : std::string{};
+    return it != onlineUsers.end() && it->second == conn ? user->user : std::string{};
 }
 
 std::string jsonString(const Json::Value& value)
@@ -353,6 +438,7 @@ void ChatWSServer::closeConnectionByUser(const std::string& userName)
         if (it != onlineUsers.end())
         {
             connection = it->second;
+            revokeLinks(userName);
             onlineUsers.erase(it);
         }
     }
@@ -563,6 +649,16 @@ void ChatWSServer::notifyMomentInteraction(
 void ChatWSServer::handleNewConnection(const HttpRequestPtr& req,
     const WebSocketConnectionPtr& conn)
 {
+    if (req->path() == "/api/game") {
+        // Until bound, accept only one handshake, never a chat command.
+        std::weak_ptr<drogon::WebSocketConnection> pending = conn;
+        app().getLoop()->runAfter(12, [pending] {
+            std::lock_guard<std::mutex> guard(connMutex);
+            if (auto socket = pending.lock(); socket && !socket->getContext<Identity>())
+                socket->shutdown();
+        });
+        return;
+    }
     const std::string userName = req->getParameter("userName");
     const auto token = chatTokenUtil().extractBearerToken(req);
     const auto payload = token.has_value()
@@ -582,7 +678,7 @@ void ChatWSServer::handleNewConnection(const HttpRequestPtr& req,
     // 记录当前实例指针
     instance_ = this;
 
-    conn->setContext(std::make_shared<std::string>(userName));
+    conn->setContext(std::make_shared<Identity>(Identity{Chat, userName}));
     WebSocketConnectionPtr previousConnection;
     {
         std::lock_guard<std::mutex> lock(connMutex);
@@ -591,6 +687,7 @@ void ChatWSServer::handleNewConnection(const HttpRequestPtr& req,
         {
             previousConnection = existing->second;
         }
+        revokeLinks(userName);
         onlineUsers[userName] = conn;
     }
 
@@ -627,7 +724,27 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
         return;
     }
 
+    if (!jsonMsg.isObject() || !jsonMsg["type"].isString()) return;
+    const auto identity = conn->getContext<Identity>();
+    if (!identity) {
+        if (!bindGame(conn, jsonMsg)) conn->shutdown();
+        return;
+    }
     const std::string msgType = jsonMsg["type"].asString();
+    if (msgType == "gameGrant") {
+        issueGrant(conn, jsonMsg);
+        return;
+    }
+    if (identity->lane != Chat) {
+        if (msgType == "gamePing" && jsonMsg["id"].isInt() && !connectedUserName(conn).empty()) {
+            Json::Value pong;
+            pong["type"] = "gamePong";
+            pong["id"] = jsonMsg["id"];
+            conn->send(jsonString(pong));
+            return;
+        }
+        if (msgType != (identity->lane == Room ? "gameRoom" : "arenaInput")) return;
+    }
 
     if (msgType == "arenaInput")
     {
@@ -1191,6 +1308,8 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
 
 void ChatWSServer::handleConnectionClosed(const WebSocketConnectionPtr& conn)
 {
+    const auto identity = conn->getContext<Identity>();
+    if (!identity || identity->lane != Chat) return;
     std::string disconnectedUser;
     {
         std::lock_guard<std::mutex> lock(connMutex);
@@ -1199,6 +1318,7 @@ void ChatWSServer::handleConnectionClosed(const WebSocketConnectionPtr& conn)
             if (it->second == conn)
             {
                 disconnectedUser = it->first;
+                revokeLinks(disconnectedUser);
                 onlineUsers.erase(it);
                 break;
             }
