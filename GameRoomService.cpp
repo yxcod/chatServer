@@ -330,6 +330,15 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& q,
     return result;
 }
 
+bool canUseGameRelay(const std::string& user, const std::string& roomId) {
+    std::lock_guard<std::mutex> guard(roomMutex);
+    const auto found = rooms.find(roomId);
+    if (found == rooms.end() || user.empty()) return false;
+    const auto& r = found->second;
+    return r.phase == "playing" && r.match && r.players.size() == 2 &&
+           (r.players[0].user == user || r.players[1].user == user);
+}
+
 GameRoomResult gameSignal(const std::string& user, const Json::Value& q) {
     GameRoomResult out;
     if (user.empty() || !q.isObject() || !q["roomId"].isString() ||

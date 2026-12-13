@@ -190,6 +190,7 @@
     <ClCompile Include="GroupResourceController.cpp" />
     <ClCompile Include="GroupResourceDao.cpp" />
     <ClCompile Include="GameRoomService.cpp" />
+    <ClCompile Include="GameTurnService.cpp" />
     <ClCompile Include="GameHistoryController.cpp" />
     <ClCompile Include="GameHistoryDao.cpp" />
     <ClCompile Include="GameHistoryService.cpp" />
@@ -275,6 +276,7 @@
     <ClInclude Include="GroupResourceController.h" />
     <ClInclude Include="GroupResourceDao.h" />
     <ClInclude Include="GameRoomService.h" />
+    <ClInclude Include="GameTurnService.h" />
     <ClInclude Include="GameHistoryController.h" />
     <ClInclude Include="GameHistoryDao.h" />
     <ClInclude Include="GameHistoryService.h" />

@@ -312,6 +312,8 @@ int main(){
     assert(!nextFrame()["state"].isMember("replay"));
     handleGameRoom("b",hello,[]{return "unused";});
     assert(nextFrame()["state"]["replay"]["extra"].size()==6);
+    assert(canUseGameRelay("a", "arena") && canUseGameRelay("b", "arena"));
+    assert(!canUseGameRelay("c", "arena") && !canUseGameRelay("a", "other"));
     Json::Value signal;
     signal["roomId"]="arena";signal["kind"]="offer";signal["data"]="{}";
     signal["to"]="c";
@@ -337,6 +339,7 @@ int main(){
     assert(nextFrame()["state"]["fighters"].size()==2);
     auto closed=req("b","leave");
     assert(closed.update["room"]["state"]["winnerSeat"]==0);
+    assert(!canUseGameRelay("a","arena"));
     signal["kind"]="hello";assert(gameSignal("b",signal).recipients.empty());
     assert(advanceArena("arena").recipients.empty() && !arenaInput("b",input));
     std::cout<<"Arena combat, timing, arbitration and room checks passed\n";

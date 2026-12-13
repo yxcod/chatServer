@@ -21,6 +21,7 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& reques
                               const std::function<std::string()>& newId);
 
 // Live inputs do not contend with chat commands or require a room revision.
+bool canUseGameRelay(const std::string& user, const std::string& roomId);
 bool arenaInput(const std::string& user, const Json::Value& input);
 GameRoomResult advanceArena(const std::string& id);
 
