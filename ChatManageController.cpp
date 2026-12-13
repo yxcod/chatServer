@@ -1,7 +1,7 @@
 #include "ChatManageController.h"
 #include "FriendRelationDao.h"
 #include "GameRoomService.h"
-#include "GameTurnService.h"
+#include "GameUdpService.h"
 #include "Arena.h"
 #include <drogon/utils/Utilities.h>
 #include "HeartbeatManager.h"
@@ -29,10 +29,9 @@ enum Lane { Chat, Room, Stream, Pending };
 struct Identity {
     Lane lane = Chat;
     std::string user;
-    bool secure = false;
 };
 struct GameLink {
-    bool secureGrant = false;
+    bool udp = false;
     std::string grant;
     std::chrono::steady_clock::time_point expiry;
     std::weak_ptr<drogon::WebSocketConnection> socket;
@@ -43,6 +42,7 @@ std::unordered_map<std::string, std::array<GameLink, 2>> gameLinks;
 void revokeLinks(const std::string& user) {
     auto it = gameLinks.find(user);
     if (it == gameLinks.end()) return;
+    if (it->second[1].udp) gameudp::revoke(user);
     for (const auto& link : it->second) {
         if (auto socket = link.socket.lock()) {
             app().getLoop()->queueInLoop([socket] { socket->shutdown(); });
@@ -61,7 +61,6 @@ void issueGrant(const WebSocketConnectionPtr& conn, const Json::Value& q) {
         auto it = onlineUsers.find(identity->user);
         if (it == onlineUsers.end() || it->second != conn) return;
         auto& link = gameLinks[identity->user][q["lane"] == "stream" ? 1 : 0];
-        link.secureGrant = identity->secure;
         link.grant = grant;
         link.expiry = std::chrono::steady_clock::now() + std::chrono::seconds(12);
     }
@@ -72,13 +71,18 @@ void issueGrant(const WebSocketConnectionPtr& conn, const Json::Value& q) {
     conn->send(reply.toStyledString());
 }
 
-bool bindGame(const WebSocketConnectionPtr& conn, const Json::Value& q, bool secure) {
+bool bindGame(const WebSocketConnectionPtr& conn, const Json::Value& q) {
     if (q["type"] != "gameBind" || !q["user"].isString() || !q["grant"].isString() ||
         !(q["lane"] == "room" || q["lane"] == "stream")) return false;
     const auto user = q["user"].asString();
     const Lane lane = q["lane"] == "stream" ? Stream : Room;
     WebSocketConnectionPtr previous;
-    bool secureGrant = false;
+    const std::string room = q["roomId"].isString() ? q["roomId"].asString() : "";
+    const bool wantsUdp = lane == Stream && q["udpVersion"] == 1 &&
+        !room.empty() && room.size() <= 128 && canUseGameRelay(user,room);
+    Json::Value bound;
+    bound["type"] = "gameBound";
+    bound["peerVersion"] = 1;
     {
         std::lock_guard<std::mutex> guard(connMutex);
         auto it = gameLinks.find(user);
@@ -87,21 +91,15 @@ bool bindGame(const WebSocketConnectionPtr& conn, const Json::Value& q, bool sec
         if (link.grant.empty() || link.grant != q["grant"].asString() ||
             std::chrono::steady_clock::now() >= link.expiry) return false;
         previous = link.socket.lock();
+        if (link.udp) gameudp::revoke(user);
+        const int port = wantsUdp ? gameudp::open(user,room,link.grant) : 0;
+        link.udp = port != 0;
+        if (link.udp) bound["udpPort"] = port;
         link.grant.clear();
-        secureGrant = link.secureGrant;
-        conn->setContext(std::make_shared<Identity>(Identity{lane, user, secure}));
+        conn->setContext(std::make_shared<Identity>(Identity{lane, user}));
+        conn->send(bound.toStyledString());
         link.socket = conn;
     }
-    // Do not take the room lock while holding connMutex. A temporary
-    // credential belongs only to this connection, never to game updates.
-    Json::Value bound;
-    bound["type"] = "gameBound";
-    bound["peerVersion"] = 1;
-    if (lane == Stream && q["roomId"].isString()) {
-        auto turn = gameTurnConfig(secureGrant, secure, user, q["roomId"].asString());
-        if (turn.isObject()) bound["turn"] = std::move(turn);
-    }
-    conn->send(bound.toStyledString());
     if (previous) previous->shutdown();
     return true;
 }
@@ -211,6 +209,15 @@ void sendToUsers(const std::unordered_set<std::string>& userIds,
                  const Json::Value& event)
 {
     std::vector<WebSocketConnectionPtr> recipients;
+    const bool frame = event["type"] == "arenaFrame";
+    std::string payload;
+    if (frame) {
+        Json::StreamWriterBuilder writer;
+        writer["indentation"] = "";
+        payload = Json::writeString(writer,event);
+    } else {
+        payload = jsonString(event);
+    }
     {
         std::lock_guard<std::mutex> lock(connMutex);
         for (const auto& userId : userIds)
@@ -224,20 +231,16 @@ void sendToUsers(const std::unordered_set<std::string>& userIds,
                 if (game != gameLinks.end() &&
                     (signal || event["type"] == "arenaFrame" || event["type"] == "gameUpdate")) {
                     const auto& link = game->second[event["type"] == "gameUpdate" ? 0 : 1];
-                    if (auto socket = link.socket.lock(); socket && socket->connected()) target = socket;
+                    if (auto socket = link.socket.lock(); socket && socket->connected()) {
+                        if (frame && link.udp && gameudp::frame(userId,event["roomId"].asString(),payload))
+                            continue;
+                        target = socket;
+                    }
                 }
                 // Never expose SDP or ICE addresses to chat listeners.
                 if (!signal || target != it->second) recipients.push_back(target);
             }
         }
-    }
-    std::string payload;
-    if (event["type"] == "arenaFrame") {
-        Json::StreamWriterBuilder writer;
-        writer["indentation"] = "";
-        payload = Json::writeString(writer, event);
-    } else {
-        payload = jsonString(event);
     }
     for (const auto& recipient : recipients) recipient->send(payload);
 }
@@ -666,12 +669,8 @@ void ChatWSServer::notifyMomentInteraction(
 void ChatWSServer::handleNewConnection(const HttpRequestPtr& req,
     const WebSocketConnectionPtr& conn)
 {
-    // Trust forwarded TLS only from a reverse proxy on this machine.
-    const auto& proto = req->getHeader("x-forwarded-proto");
-    const bool secure = req->isOnSecureConnection() ||
-        (req->peerAddr().isLoopbackIp() && (proto == "https" || proto == "wss"));
     if (req->path() == "/api/game") {
-        conn->setContext(std::make_shared<Identity>(Identity{Pending, {}, secure}));
+        conn->setContext(std::make_shared<Identity>(Identity{Pending, {}}));
         // Until bound, accept only one handshake, never a chat command.
         std::weak_ptr<drogon::WebSocketConnection> pending = conn;
         app().getLoop()->runAfter(12, [pending] {
@@ -702,7 +701,7 @@ void ChatWSServer::handleNewConnection(const HttpRequestPtr& req,
     // 记录当前实例指针
     instance_ = this;
 
-    conn->setContext(std::make_shared<Identity>(Identity{Chat, userName, secure}));
+    conn->setContext(std::make_shared<Identity>(Identity{Chat, userName}));
     WebSocketConnectionPtr previousConnection;
     {
         std::lock_guard<std::mutex> lock(connMutex);
@@ -751,7 +750,7 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
     if (!jsonMsg.isObject() || !jsonMsg["type"].isString()) return;
     const auto identity = conn->getContext<Identity>();
     if (!identity || identity->lane == Pending) {
-        if (!identity || !bindGame(conn, jsonMsg, identity->secure)) conn->shutdown();
+        if (!identity || !bindGame(conn, jsonMsg)) conn->shutdown();
         return;
     }
     const std::string msgType = jsonMsg["type"].asString();
@@ -1339,6 +1338,18 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
 void ChatWSServer::handleConnectionClosed(const WebSocketConnectionPtr& conn)
 {
     const auto identity = conn->getContext<Identity>();
+    if (identity && identity->lane == Stream) {
+        std::lock_guard<std::mutex> lock(connMutex);
+        const auto it = gameLinks.find(identity->user);
+        if (it != gameLinks.end()) {
+            auto& link = it->second[1];
+            if (link.udp && link.socket.lock()==conn) {
+                gameudp::revoke(identity->user);
+                link.udp=false;
+            }
+        }
+        return;
+    }
     if (!identity || identity->lane != Chat) return;
     std::string disconnectedUser;
     {

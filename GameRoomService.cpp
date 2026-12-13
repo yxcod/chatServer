@@ -375,7 +375,7 @@ GameRoomResult gameSignal(const std::string& user, const Json::Value& q) {
     return out;
 }
 
-bool arenaInput(const std::string& user, const Json::Value& q) {
+bool arenaInput(const std::string& user, const Json::Value& q, bool fast) {
     if (user.empty() || !q.isObject() || !q["roomId"].isString() || !q["keys"].isInt())
         return false;
     const int keys = q["keys"].asInt();
@@ -390,7 +390,12 @@ bool arenaInput(const std::string& user, const Json::Value& q) {
     for (int i = 0; i < 2; ++i) {
         if (room.players[i].user != user) continue;
         if (q.isMember("at") && (!q["at"].isInt() || q["at"].asInt() < 0)) return false;
-        const int at = room.rollback() ? q.get("at", -1).asInt() : -1;
+        // A delayed WebSocket duplicate must not land in the next round,
+        // even if the other player has since downgraded the session.
+        const bool duplicate = q["udpCopy"] == true && q.isMember("at");
+        const int at = room.rollback() || duplicate ? q.get("at", -1).asInt() : -1;
+        if (duplicate && at < room.match->roundStart()) return false;
+        if (fast && (at < 0 || !room.match->canExpedite(i,seq,at))) return false;
         if (!room.match->input(i, keys, seq, at)) return false;
         room.inputChanged = true;
         return true;

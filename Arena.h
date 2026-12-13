@@ -51,6 +51,13 @@ public:
     static constexpr int window = 8;
     Timeline(int a, int b);
     bool input(int seat, int keys, int sequence, int at);
+    // Fast copies cannot skip an unconfirmed press or release. A gap is
+    // repaired by the reliable stream, which also carries every input.
+    int roundStart() const { return ticks()-current.roundTick; }
+    bool canExpedite(int seat, int seq, int at) const {
+        return seq == lastSeq[seat] % 2147483647 + 1 &&
+               at >= history.front().before.ticks() && at <= ticks()+window;
+    }
     void step();
     Json::Value view(bool rollback = false) const;
     bool over() const { return current.over(); }

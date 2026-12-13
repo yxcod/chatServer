@@ -314,6 +314,16 @@ int main(){
     assert(nextFrame()["state"]["replay"]["extra"].size()==6);
     assert(canUseGameRelay("a", "arena") && canUseGameRelay("b", "arena"));
     assert(!canUseGameRelay("c", "arena") && !canUseGameRelay("a", "other"));
+    input["at"]=handleGameRoom("b",hello,[]{return "unused";}).reply["room"]["state"]["tick"];
+    input["seq"]=14;
+    assert(!arenaInput("b",input,true)); // no jumping over a missing press
+    input["seq"]=13;
+    assert(arenaInput("b",input,true));
+    input["udpCopy"]=true;
+    assert(!arenaInput("b",input)); // delayed reliable copy
+    input["seq"]=14;
+    assert(arenaInput("b",input));
+    assert(!arenaInput("b",input,true)); // delayed fast copy
     Json::Value signal;
     signal["roomId"]="arena";signal["kind"]="offer";signal["data"]="{}";
     signal["to"]="c";
