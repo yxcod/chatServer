@@ -150,17 +150,26 @@ int main(){
 
     // Trap the defender at the edge. Four blocked punches trigger exactly
     // 30 simulation ticks of vulnerability, even under continuous input.
-    Match corner(0,0);
+    Match corner(0,0,1);
     run(corner,countdown); run(corner,160,Right,Right);
     for (int count=1;count<=4;++count) {
-        run(corner,count==1?4:16,Strike,Right);
-        auto p=corner.view()["fighters"];
+        if (count==4) {
+            Match released=corner;
+            run(released,19,Strike);
+            auto v=released.view();
+            assert(v["fighters"][1]["pose"]==Reeling && v["fighters"][1]["damage"]==20);
+            assert(v["fighters"][0]["rage"]==20 && v["fighters"][0]["fatigue"]==0);
+        }
+        run(corner,count==1?4:count==4?19:16,Strike,Right);
+        auto v=corner.view();
+        assert(v["strikes"][1]==count && v["strikes"][6]==0);
+        auto p=v["fighters"];
         assert(p[1]["blocked"].asBool() && p[1]["pose"]==Block);
         assert(p[1]["hp"]==265-2*count && p[0]["rage"]==0);
         assert(p[0]["pressure"]==count%4);
         assert(p[0]["fatigue"]==(count==4?30:0));
     }
-    assert(corner.view()["fighters"][0]["pose"]==Tired);
+    assert(corner.view()["fighters"][0]["pose"]==Punch);
     run(corner,4,Left|Jump|Skill|Strike,Strike);
     assert(corner.view()["fighters"][0]["hp"]==256);
     run(corner,25,Strike);

@@ -189,6 +189,8 @@ void pressureOnBlock(Fighter& attacker, const Fighter& target, int tick) {
     }
     attacker.pressure = attacker.buffered = 0;
     attacker.fatigue = fatigueTicks;
+    // Exhaustion starts now. Let the blocking contact frame and recovery play.
+    if (attacker.pose == Punch && std::abs(attacker.chain) == 4 && attacker.connected) return;
     if (!controlled(attacker.pose)) pose(attacker, Tired);
 }
 void burn(Fighter& f, int tick) {
@@ -389,9 +391,10 @@ void Match::step() {
     // Award both gains before either loss to keep simultaneous hits symmetric.
     for (int i=0; i<2; ++i) {
         auto& attacker = fighters[1-i];
-        if (hits[i].damage && hits[i].normal && fighters[i].pose != Block) {
-            attacker.rage = std::min(100, attacker.rage + 20);
-            if (hits[i].blow && std::abs(hits[i].blow)<4) attacker.linkUntil = tick + linkWindow;
+        if (hits[i].damage && hits[i].normal) {
+            // A guarded punch advances the string without granting rage or hit effects.
+            if (fighters[i].pose != Block) attacker.rage = std::min(100, attacker.rage + 20);
+            if (attacker.chain && std::abs(attacker.chain) < 4) attacker.linkUntil = tick + linkWindow;
         }
     }
     burn(a,tick);
