@@ -53,8 +53,6 @@ public:
 	// 根据会话ID sessionId 查询 chatrecord 表中的所有聊天记录
 	std::vector<ChatRecord> getChatRecordsBySessionId(const std::string& sessionId) const;
 
-	// 根据业务消息ID msgId 更新 chatrecord 表中的 msgStatus
-	int updateMsgStatusByMsgId(uint64_t msgId, uint8_t msgStatus) const;
 	// Marks a private message read only when all supplied conversation
 	// participants match the persisted record.
 	bool markPrivateMessageRead(uint64_t msgId,

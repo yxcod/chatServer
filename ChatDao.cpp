@@ -442,68 +442,58 @@ std::vector<ChatRecord> ChatDao::getChatRecordsByReceiveId(const std::string& re
     return records;
 }
 
+namespace
+{
+// Both offline recovery paths must enforce the same per-user deletion cutoff.
+// The visibility migration uses unicode_ci, while MySQL 8 defaults to 0900_ai_ci.
+// Convert the record side so the visibility primary key can still be used.
+constexpr char visibilityJoin[] =
+    "LEFT JOIN private_chat_history_visibility v "
+    "ON v.conversationId = CONVERT(r.sessionId USING utf8mb4) COLLATE utf8mb4_unicode_ci "
+    "AND v.userId = ? ";
+
+std::vector<ChatRecord> readPrivateRecords(sql::PreparedStatement& statement)
+{
+    std::unique_ptr<sql::ResultSet> rows(statement.executeQuery());
+    std::vector<ChatRecord> records;
+    while (rows->next())
+    {
+        records.emplace_back();
+        auto& rec = records.back();
+        rec.setId(rows->getUInt64("id"));
+        rec.setMsgId(rows->getUInt64("msgId"));
+        rec.setSendUserId(rows->getString("sendUserId"));
+        rec.setReceiveType(static_cast<ChatRecord::ReceiveType>(rows->getUInt("receiveType")));
+        rec.setReceiveId(rows->getString("receiveId"));
+        rec.setMsgType(static_cast<ChatRecord::MsgType>(rows->getUInt("msgType")));
+        rec.setMsgContent(rows->getString("msgContent"));
+        rec.setMsgStatus(static_cast<ChatRecord::MsgStatus>(rows->getUInt("msgStatus")));
+        rec.setSendTime(rows->getUInt64("sendTime"));
+        if (!rows->isNull("readTime"))
+        {
+            const auto readTime = rows->getUInt64("readTime");
+            if (readTime) rec.setReadTime(readTime);
+        }
+        rec.setExtendInfo(static_cast<std::string>(rows->getString("extendInfo")));
+        rec.setSessionId(rows->getString("sessionId"));
+    }
+    return records;
+}
+}
+
 std::vector<ChatRecord> ChatDao::getUnreadMessage(const std::string& userName)
 {
-    std::vector<ChatRecord> records;
-
-    std::string sql =
-        "SELECT r.* FROM chatrecord r "
-        "LEFT JOIN private_chat_history_visibility v "
-        "ON v.conversationId = r.sessionId AND v.userId = ? "
+    const std::string sql = std::string("SELECT r.* FROM chatrecord r ") +
+        visibilityJoin +
         "WHERE r.msgStatus = ? AND r.receiveId = ? "
         "AND r.id > COALESCE(v.deletedThroughRecordId, 0)";
-
     auto con = Logger::GetInstance().createConnection();
-
-    try
-    {
-        std::unique_ptr<sql::PreparedStatement> pstmt(con->prepareStatement(sql));
-        pstmt->setString(1, userName);
-        pstmt->setInt(2, 1);
-        pstmt->setString(3, userName);
-        std::unique_ptr<sql::ResultSet> res(pstmt->executeQuery());
-
-        while (res->next())
-        {
-            ChatRecord rec;
-            rec.setId(res->getUInt64("id"));
-            rec.setMsgId(res->getUInt64("msgId"));
-            rec.setSendUserId(res->getString("sendUserId"));
-            rec.setReceiveType(static_cast<ChatRecord::ReceiveType>(res->getUInt("receiveType")));
-            rec.setReceiveId(res->getString("receiveId"));
-            rec.setMsgType(static_cast<ChatRecord::MsgType>(res->getUInt("msgType")));
-            rec.setMsgContent(res->getString("msgContent"));
-            rec.setMsgStatus(static_cast<ChatRecord::MsgStatus>(res->getUInt("msgStatus")));
-
-            uint64_t sendTs = res->getUInt64("sendTime");
-            rec.setSendTime(sendTs);
-
-            uint64_t readTs = 0;
-            try
-            {
-                readTs = res->getUInt64("readTime");
-            }
-            catch (...)
-            {
-                readTs = 0;
-            }
-            if (readTs != 0)
-            {
-                rec.setReadTime(readTs);
-            }
-
-            rec.setExtendInfo(static_cast<std::string>(res->getString("extendInfo")));
-            rec.setSessionId(res->getString("sessionId"));
-
-            records.push_back(std::move(rec));
-        }
-    }
-    catch (...)
-    {
-        return records;
-    }
-
-    return records;
+    if (!con) throw std::runtime_error("private history connection unavailable");
+    std::unique_ptr<sql::PreparedStatement> stmt(con->prepareStatement(sql));
+    stmt->setString(1, userName);
+    stmt->setInt(2, static_cast<int>(ChatRecord::MsgStatus::SUCCESS));
+    stmt->setString(3, userName);
+    return readPrivateRecords(*stmt);
 }
 
 std::vector<ChatRecord> ChatDao::getChatRecordsBySessionId(const std::string& sessionId) const
@@ -714,26 +704,6 @@ bool ChatDao::resetPrivateConversationForNewFriendship(
     }
 }
 
-int ChatDao::updateMsgStatusByMsgId(uint64_t msgId, uint8_t msgStatus) const
-{
-    std::string sql = "UPDATE chatrecord SET msgStatus = ? WHERE msgId = ?";
-
-    auto con = Logger::GetInstance().createConnection();
-
-    try
-    {
-        std::unique_ptr<sql::PreparedStatement> pstmt(con->prepareStatement(sql));
-        pstmt->setUInt(1, static_cast<unsigned int>(msgStatus));
-        pstmt->setUInt64(2, msgId);
-        int affected = pstmt->executeUpdate();
-        return affected;
-    }
-    catch (...)
-    {
-        return 0;
-    }
-}
-
 bool ChatDao::markPrivateMessageRead(
     uint64_t msgId,
     const std::string& sessionId,
@@ -751,11 +721,12 @@ bool ChatDao::markPrivateMessageRead(
     try
     {
         con->setAutoCommit(false);
+        // A retry for an already-read message must not clear a newer badge.
         std::unique_ptr<sql::PreparedStatement> messageStmt(
             con->prepareStatement(
                 "UPDATE chatrecord SET msgStatus = ?, readTime = ? "
                 "WHERE msgId = ? AND sessionId = ? "
-                "AND receiveId = ? AND sendUserId = ?"));
+                "AND receiveId = ? AND sendUserId = ? AND msgStatus <> 3"));
         messageStmt->setUInt(1, 3);
         messageStmt->setUInt64(2, Logger::GetInstance().getcurrentTime());
         messageStmt->setUInt64(3, msgId);
@@ -835,78 +806,26 @@ std::vector<ChatRecord> ChatDao::getRecentChatRecordsBySessionId(
     const std::string& requesterId,
     int limit) const
 {
-    std::vector<ChatRecord> records;
+    if (sessionId.empty() || requesterId.empty() || limit <= 0) return {};
 
-    if (sessionId.empty() || requesterId.empty() || limit <= 0)
-    {
-        return records;
-    }
-
-    auto con = Logger::GetInstance().createConnection();
-    std::string sql =
+    const std::string sql = std::string(
         "SELECT r.id, r.msgId, r.sendUserId, r.receiveType, r.receiveId, "
         "r.msgType, r.msgContent, r.msgStatus, r.sendTime, r.readTime, "
         "r.extendInfo, r.sessionId "
         "FROM chatrecord r "
-        "JOIN conversations c ON c.convId = r.sessionId "
-        "LEFT JOIN private_chat_history_visibility v "
-        "ON v.conversationId = r.sessionId AND v.userId = ? "
+        "JOIN conversations c ON c.convId = CAST(r.sessionId AS BINARY) ") +
+        visibilityJoin +
         "WHERE r.sessionId = ? AND (c.user1Id = ? OR c.user2Id = ?) "
         "AND r.id > COALESCE(v.deletedThroughRecordId, 0) "
         "ORDER BY r.sendTime DESC, r.id DESC "
         "LIMIT ?";
-
-    try
-    {
-        std::unique_ptr<sql::PreparedStatement> pstmt(
-            con->prepareStatement(sql));
-        pstmt->setString(1, requesterId);
-        pstmt->setString(2, sessionId);
-        pstmt->setString(3, requesterId);
-        pstmt->setString(4, requesterId);
-        pstmt->setUInt(5, static_cast<unsigned int>(limit));
-
-        std::unique_ptr<sql::ResultSet> res(
-            pstmt->executeQuery());
-        while (res->next())
-        {
-            ChatRecord rec;
-            rec.setId(res->getUInt64("id"));
-            rec.setMsgId(res->getUInt64("msgId"));
-            rec.setSendUserId(res->getString("sendUserId"));
-            rec.setReceiveType(static_cast<ChatRecord::ReceiveType>(res->getUInt("receiveType")));
-            rec.setReceiveId(res->getString("receiveId"));
-            rec.setMsgType(static_cast<ChatRecord::MsgType>(res->getUInt("msgType")));
-            rec.setMsgContent(res->getString("msgContent"));
-            rec.setMsgStatus(static_cast<ChatRecord::MsgStatus>(res->getUInt("msgStatus")));
-
-            uint64_t sendTs = res->getUInt64("sendTime");
-            rec.setSendTime(sendTs);
-
-            uint64_t readTs = 0;
-            try
-            {
-                readTs = res->getUInt64("readTime");
-            }
-            catch (...)
-            {
-                readTs = 0;
-            }
-            if (readTs != 0)
-            {
-                rec.setReadTime(readTs);
-            }
-
-            rec.setExtendInfo(static_cast<std::string>(res->getString("extendInfo")));
-            rec.setSessionId(res->getString("sessionId"));
-
-            records.push_back(std::move(rec));
-        }
-    }
-    catch (...)
-    {
-        return records;
-    }
-
-    return records;
+    auto con = Logger::GetInstance().createConnection();
+    if (!con) throw std::runtime_error("private history connection unavailable");
+    std::unique_ptr<sql::PreparedStatement> stmt(con->prepareStatement(sql));
+    stmt->setString(1, requesterId);
+    stmt->setString(2, sessionId);
+    stmt->setString(3, requesterId);
+    stmt->setString(4, requesterId);
+    stmt->setUInt(5, static_cast<unsigned int>(limit));
+    return readPrivateRecords(*stmt);
 }

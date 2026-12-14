@@ -305,7 +305,7 @@ std::string ChatService::messageRead(const Json::Value& jsonMsg)
             typeId, sessionId, sendId, originalSenderId))
     {
         Logger::GetInstance().warning(
-            "Rejected mismatched private read acknowledgement");
+            "Ignored duplicate or mismatched private read acknowledgement");
         return "";
     }
     //返回确认已读消息
@@ -322,9 +322,8 @@ std::string ChatService::messageRead(const Json::Value& jsonMsg)
 std::string ChatService::messageDelivered(const Json::Value& jsonMsg)
 {
     uint64_t typeId = jsonMsg["msgId"].asUInt64();
-	//表示发送成功已经收到但是未读
-    ChatDao dao;
-    dao.updateMsgStatusByMsgId(typeId, 1);
+    // insertChatRecord already committed SUCCESS. A second update here can
+    // race the recipient's read callback and revert READ to SUCCESS.
     Json::Value forward;
     forward["msgId"] = typeId;
     forward["type"] = "delivery_ack";
