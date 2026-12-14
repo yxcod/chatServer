@@ -15,7 +15,7 @@ struct Fighter {
     int pose = Idle, age = 0, cool = 0, orb = -1, orbDir = 1;
     int held = 0, pressed = 0, lastInput = 0, hit = -1, damage = 0;
     int buffered = 0, expires = 0, ack = 0;
-    int rage = 0, altCool = 0, secretCool = 0, orbSlot = 0, orbDamage = 0;
+    int rage = 0, altCool = 0, orbSlot = 0, orbDamage = 0;
     int buff = 0, buffLeft = 0, lock = 0, resist = 0;
     int pressure = 0, pressureUntil = 0, fatigue = 0;
     int reversal = 0; // Signed expiry tick. Sign is the required forward direction.

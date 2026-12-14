@@ -240,7 +240,29 @@ int main(){
         run(battle,1,Low|Skill);
         assert(battle.view()["fighters"][0]["pose"]==Secret);
         auto p=battle.view()["fighters"][0];
-        assert(p["altCool"].asInt()>0 && p["secretCool"].asInt()>0 && p["cool"]==0);
+        assert(p["altCool"].asInt()>0 && p["cool"].asInt()>0 && p["secretCool"]==p["cool"]);
+    }
+    // A direction change cannot spend the same button twice, even on the
+    // penultimate tick. The other button remains available throughout.
+    for (int id=0; id<fighterCount; ++id) {
+        for (bool secretFirst : {false,true}) {
+            Match cd(id,1);
+            run(cd,countdown);
+            run(cd,1,secretFirst ? Low|Skill : Skill);
+            const int duration=cd.view()["fighters"][0]["cool"].asInt();
+            assert(duration>80);
+            run(cd,40);
+            run(cd,1,secretFirst ? Skill : Low|Skill);
+            auto p=cd.view()["fighters"][0];
+            assert(p["pose"]==Idle && p["cool"]==duration-41 && p["secretCool"]==p["cool"]);
+            run(cd,1,Alt);
+            assert(cd.view()["fighters"][0]["pose"]==Burst);
+            run(cd,duration-43);
+            assert(cd.view()["fighters"][0]["cool"]==1);
+            run(cd,1,secretFirst ? Skill : Low|Skill);
+            auto ready=cd.view()["fighters"][0];
+            assert(ready["pose"]==(secretFirst?Special:Secret) && ready["cool"]==duration);
+        }
     }
     Match stagger(0,0);
     run(stagger,countdown);run(stagger,41,Right,Left);

@@ -12,16 +12,16 @@ bool bound(int p) { return p == Trapped || p == Sealed; }
 bool controlled(int p) { return bound(p) || p == Lifted || p == Launched || p == Stunned; }
 // Power: speed for dash/bolt, radius for wave, ticks for buffs.
 // Control: positive = stun ticks, negative = launch velocity.
-struct Move { int kind, damage, power, control, cooldown; };
+struct Move { int kind, damage, power, control, cooldown = 0; };
 struct Hero { int hp, speed, punch, tempo; Move moves[4]; };
 constexpr Hero heroes[] = {
-    {265, 5, 11, 16, {{Dash,22,15,0,180}, {Wave,18,170,30,270}, {Bolt,18,12,0,360}, {Dash,53,26,-13,0}}}, // blaze
-    {280, 5, 9, 16, {{Bolt,18,11,0,180}, {Wave,16,182,-10,240}, {Dash,16,12,38,360}, {Bolt,32,17,96,0}}}, // frost
-    {295, 4, 12, 24, {{Wave,18,160,-12,300}, {Dash,16,11,34,360}, {Wave,15,242,0,440}, {Armor,0,360,0,0}}}, // crag
-    {260, 7, 10, 12, {{Dash,22,19,0,132}, {Bolt,18,16,0,195}, {Wave,23,165,-11,270}, {Haste,0,420,0,0}}}, // jade
-    {250, 6, 12, 17, {{Dash,21,17,24,186}, {Bolt,19,18,0,252}, {Wave,23,195,-12,330}, {Fury,0,390,0,0}}}, // volt
-    {275, 4, 10, 17, {{Bolt,17,9,-10,195}, {Dash,20,14,0,216}, {Wave,19,192,42,360}, {Regen,0,360,0,0}}}, // tide
-    {270, 6, 9, 15, {{Wave,17,215,28,204}, {Bolt,16,13,0,198}, {Dash,18,17,-10,324}, {Wave,37,354,78,0}}}, // petal
+    {265, 5, 11, 16, {{Dash,22,15,0,180}, {Wave,18,170,30,270}, {Bolt,18,12,0}, {Dash,53,26,-13,0}}}, // blaze
+    {280, 5, 9, 16, {{Bolt,18,11,0,180}, {Wave,16,182,-10,240}, {Dash,16,12,38}, {Bolt,32,17,96,0}}}, // frost
+    {295, 4, 12, 24, {{Wave,18,160,-12,300}, {Dash,16,11,34,360}, {Wave,15,242,0}, {Armor,0,360,0,0}}}, // crag
+    {260, 7, 10, 12, {{Dash,22,19,0,132}, {Bolt,18,16,0,195}, {Wave,23,165,-11}, {Haste,0,420,0,0}}}, // jade
+    {250, 6, 12, 17, {{Dash,21,17,24,186}, {Bolt,19,18,0,252}, {Wave,23,195,-12}, {Fury,0,390,0,0}}}, // volt
+    {275, 4, 10, 17, {{Bolt,17,9,-10,195}, {Dash,20,14,0,216}, {Wave,19,192,42}, {Regen,0,360,0,0}}}, // tide
+    {270, 6, 9, 15, {{Wave,17,215,28,204}, {Bolt,16,13,0,198}, {Dash,18,17,-10}, {Wave,37,354,78,0}}}, // petal
 };
 static_assert(sizeof(heroes)/sizeof(Hero) == fighterCount, "Missing fighter");
 int slot(int pose) {
@@ -232,7 +232,6 @@ void Match::move(Fighter& f, int facing) {
     if (f.fatigue) --f.fatigue;
     if (f.cool) --f.cool;
     if (f.altCool) --f.altCool;
-    if (f.secretCool) --f.secretCool;
     if (f.resist) --f.resist;
     if (f.buffLeft) {
         --f.buffLeft;
@@ -277,13 +276,15 @@ void Match::move(Fighter& f, int facing) {
             const int dx = ((keys & Right) != 0) - ((keys & Left) != 0);
             f.x += dx * (hero.speed + (f.buff == Haste ? 3 : 0));
             const int action = (keys & Skill) ? ((keys & Low) ? 2 : 0) : (keys & Alt) ? 1 : -1;
-            int& cool = action == 2 ? f.secretCool : action == 1 ? f.altCool : f.cool;
+            // Direction selects the move. Its button owns the timer and duration.
+            const int button = action == 1 ? 1 : 0;
+            int& cool = button == 1 ? f.altCool : f.cool;
             const bool wheel = !f.id && action == 1 && (keys & wheelBuffer);
             if (!air && action >= 0 && !cool && (f.orb < 0 || (!wheel && hero.moves[action].kind != Bolt))) {
                 if (wheel) pose(f, Wheel);
                 else if (!f.id && action == 0 && (keys & Up)) pose(f, Dragon);
                 else pose(f, action == 2 ? Secret : action == 1 ? Burst : Special);
-                cool = hero.moves[action].cooldown;
+                cool = hero.moves[button].cooldown;
             } else if (keys & Strike) {
                 pose(f, air ? Kick : (keys & Up) ? Rising : (keys & Low) ? Sweep : Punch);
             } else pose(f, air ? Air : dx ? Walk : Idle);
@@ -392,7 +393,8 @@ Json::Value Match::view() const {
         p["rage"] = f.rage;
         p["canUlt"] = roundWinner == -2 && canUlt(f, fighters[1-seat].pose == Trapped);
         p["altCool"] = f.altCool;
-        p["secretCool"] = f.secretCool;
+        // Keep the fightersV1 layout and the old directional HUD in sync.
+        p["secretCool"] = f.cool;
         p["orbSlot"] = f.orbSlot;
         p["buff"] = f.buff;
         p["buffLeft"] = f.buffLeft;
