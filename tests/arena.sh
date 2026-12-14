@@ -28,6 +28,50 @@ void winRound(Match& m, int seat) {
 }
 
 int main(){
+    for (int seed : {1,12345}) for (int seat : {0,1}) {
+        Match chain(0,0,seed);
+        const int sign=seed==1?1:-1;
+        run(chain,countdown);
+        run(chain,38,Right,Left);
+        auto strike=[&](int n){run(chain,n,seat?0:Strike,seat?Strike:0);};
+        const int damage[]={9,10,12,20};
+        for (int n=0;n<4;++n) {
+            strike(n==0?4:n==3?19:16);
+            auto s=chain.view();
+            assert(s["strikes"][1+3*seat]==sign*(n+1));
+            assert(s["strikes"][3+3*(1-seat)]==sign*(n+1));
+            assert(s["fighters"][1-seat]["damage"]==damage[n]);
+            assert(s["fighters"][seat]["rage"]==20*(n+1));
+            if (n==3) {
+                assert(s["fighters"][1-seat]["pose"]==(sign>0?Reeling:Knocked));
+                assert(s["fighters"][1-seat]["hp"]==214);
+            }
+        }
+        run(chain,35);
+        assert(chain.view()["fighters"][1-seat]["pose"]==Idle);
+    }
+    // Rewind through the fourth contact: a late guard removes its damage
+    // bonus and knockdown without consuming another random draw.
+    Timeline earlyGuard(0,1,12345),lateGuard(0,1,12345);
+    for(auto* t : {&earlyGuard,&lateGuard}){
+        for(int i=0;i<countdown;++i)t->step();
+        for(int i=0;i<38;i++){
+            t->input(0,Right,i+1,t->ticks());t->input(1,Left,i+1,t->ticks());t->step();
+        }
+        t->input(1,0,39,t->ticks());
+        for(int i=0;i<52;i++){t->input(0,Strike,39+i,t->ticks());t->step();}
+        int at=t->ticks();
+        if(t==&earlyGuard)assert(t->input(1,Right,40,at));
+        for(int i=0;i<6;i++)t->step();
+        if(t==&lateGuard){
+            assert(t->view()["fighters"][1]["pose"]==Knocked);
+            assert(t->input(1,Right,40,at));
+        }
+        auto v=t->view();
+        assert(v["fighters"][1]["pose"]==Block && v["fighters"][1]["hp"]==247);
+        assert(v["fighters"][0]["rage"]==60 && v["strikes"][6]==0);
+    }
+    assert(earlyGuard.view(true)==lateGuard.view(true));
     for (int seat : {0,1}) {
         Match duel(0,0);
         auto play = [&](int n, int k=0){ run(duel,n,seat?0:k,seat?k:0); };
@@ -67,7 +111,7 @@ int main(){
     }
     // A delayed turn + throw replays the original retreat, including a tap
     // released in the same simulation tick. No new wire key is necessary.
-    Timeline direct(0,1),late(0,1);
+    Timeline direct(0,1,17),late(0,1,17);
     for(auto* t : {&direct,&late}){
         for(int i=0;i<countdown;++i)t->step();
         assert(t->input(0,Left,1,countdown));
@@ -118,7 +162,7 @@ int main(){
     }
     assert(corner.view()["fighters"][0]["pose"]==Tired);
     run(corner,4,Left|Jump|Skill|Strike,Strike);
-    assert(corner.view()["fighters"][0]["hp"]==254);
+    assert(corner.view()["fighters"][0]["hp"]==256);
     run(corner,25,Strike);
     auto tired=corner.view()["fighters"][0];
     assert(tired["fatigue"]==1 && tired["pose"]==Tired && tired["y"]==0);
@@ -279,7 +323,7 @@ int main(){
     assert(stagger.view()["fighters"][0]["pose"]!=Launched);
     // A block arriving after impact must produce precisely the same state
     // as an on-time block, including a tap/release and the other seat's inputs.
-    Timeline prompt(0,1), delayed(0,1);
+    Timeline prompt(0,1,18), delayed(0,1,18);
     for (auto* game : {&prompt,&delayed}) {
         for (int i=0;i<countdown;++i) game->step();
         for (int i=0;i<39;++i) {
@@ -381,6 +425,7 @@ int main(){
     assert(stream["serverMs"].isNumeric() && stream["serverMs"].asDouble()>=0);
     assert(stream["readyUs"]>mixed["readyUs"] && stream["simUs"].isInt() && stream["lockUs"].isInt());
     auto pair=stream["state"]["fightersV1"];
+    if(pair[0][0]==0 || pair[1][0]==0)assert(stream["state"]["strikes"].size()==7);
     assert(pair.size()==2 && !stream["state"].isMember("fighters"));
     assert(pair[1].size()==32 && pair[1][25]==12 && pair[1][26]==Left);
     auto snapshot=handleGameRoom("a",hello,[]{return "unused";}).reply["room"]["state"];

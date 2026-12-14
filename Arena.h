@@ -1,11 +1,12 @@
 #pragma once
 #include <array>
+#include <cstdint>
 #include <json/json.h>
 
 namespace arena {
 enum Key { Left=1, Right=2, LegacyGuard=4, Jump=8, Strike=16, Skill=32, Up=64, Low=128, Alt=256, Ultimate=512 };
 enum Pose { Idle, Walk, Block, Air, Punch, Kick, Special, Hurt, Down, Rising, Sweep, Burst, Secret, Finisher, Launched, Stunned, Tired,
-            Dragon, Wheel, Trapped, Eclipse, Sealed, Lifted };
+            Dragon, Wheel, Trapped, Eclipse, Sealed, Lifted, Reeling, Knocked };
 constexpr int rate = 60, countdown = 2 * rate, endTick = countdown + 90 * rate;
 constexpr int pressureLimit = 4, pressureWindow = rate * 3 / 4, fatigueTicks = rate / 2;
 constexpr int intermission = 90, fighterCount = 7, keyMask = (Ultimate << 1) - 1;
@@ -19,13 +20,15 @@ struct Fighter {
     int buff = 0, buffLeft = 0, lock = 0, resist = 0;
     int pressure = 0, pressureUntil = 0, fatigue = 0;
     int reversal = 0; // Signed expiry tick. Sign is the required forward direction.
+    // Positive steps belong to the straight combo, negative to the slam.
+    int chain = 0, linkUntil = 0, blow = 0;
     bool connected = false, blocked = false;
 };
 
 class Match {
     friend class Timeline;
 public:
-    Match(int first, int second);
+    Match(int first, int second, std::uint32_t seed = 0);
     void input(int seat, int keys, int sequence = 0);
     void step();
     Json::Value view() const;
@@ -37,6 +40,7 @@ private:
     // tick never resets: the room clock and old-frame rejection use this counter.
     int tick = 0, winner = -2, roundTick = 0, roundWinner = -2, draws = 0;
     int nextRound = 0;
+    std::uint32_t strikeSeed;
     void resetRound(int first, int second);
     void move(Fighter& f, int facing);
 };
@@ -51,7 +55,7 @@ namespace arena {
 class Timeline {
 public:
     static constexpr int window = 8;
-    Timeline(int a, int b);
+    Timeline(int a, int b, std::uint32_t seed = 0);
     bool input(int seat, int keys, int sequence, int at);
     // Fast copies cannot skip an unconfirmed press or release. A gap is
     // repaired by the reliable stream, which also carries every input.

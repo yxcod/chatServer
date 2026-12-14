@@ -1,6 +1,7 @@
 #include "Arena.h"
 #include <algorithm>
 #include <cstdlib>
+#include <random>
 
 namespace arena {
 namespace {
@@ -9,7 +10,17 @@ enum Kind { Dash=1, Bolt, Wave, Armor, Haste, Fury, Regen };
 constexpr int reversalTicks = 16, wheelBuffer = 1024, wheelSpeed = 13;
 constexpr int trapTicks = 90, eclipseHit = 38, eclipseDuration = 54;
 bool bound(int p) { return p == Trapped || p == Sealed; }
-bool controlled(int p) { return bound(p) || p == Lifted || p == Launched || p == Stunned; }
+bool controlled(int p) { return bound(p) || p == Lifted || p == Launched || p == Stunned || p == Reeling || p == Knocked; }
+constexpr int comboDamage[] = {0,9,10,12,20};
+constexpr int linkWindow = rate / 2;
+// Copy the PRNG state with the match. Rollback must replay the original
+// branch even when a late block changes where a sequence starts.
+int opener(std::uint32_t& x) {
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    return x < 3006477107u ? 1 : -1; // 70% of the 32-bit range.
+}
 // Power: speed for dash/bolt, radius for wave, ticks for buffs.
 // Control: positive = stun ticks, negative = launch velocity.
 struct Move { int kind, damage, power, control, cooldown = 0; };
@@ -43,7 +54,7 @@ void pose(Fighter& f, int value) {
 int clampX(int x) { return std::clamp(x, 48, 952); }
 int duration(const Fighter& f) {
     switch (f.pose) {
-        case Punch: return f.buff == Haste ? 10 : heroes[f.id].tempo;
+        case Punch: return std::abs(f.chain)==4 ? 26 : f.buff == Haste ? 10 : heroes[f.id].tempo;
         case Kick: return 21;
         case Special: case Burst: case Secret: return 30;
         case Finisher: return 38;
@@ -51,7 +62,8 @@ int duration(const Fighter& f) {
         case Wheel: return 30;
         case Eclipse: return eclipseDuration;
         case Lifted: case Trapped: case Sealed: return f.lock;
-        case Hurt: return 8;
+        case Hurt: return std::abs(f.blow)==3 ? 12 : 8;
+        case Reeling: case Knocked: return f.lock;
         case Launched: case Stunned: return f.lock;
         case Rising: return 26;
         case Sweep: return 23;
@@ -66,7 +78,7 @@ bool canUlt(const Fighter& f, bool trapped = false) {
 int boost(const Fighter& f, int damage) {
     return f.buff == Fury ? damage * 3 / 2 : damage;
 }
-struct Hit { int damage = 0, control = 0; bool normal = false; int effect = Idle, height = 0; };
+struct Hit { int damage = 0, control = 0; bool normal = false; int effect = Idle, height = 0, blow = 0; };
 Hit contact(Fighter& f, const Fighter& other) {
     const int dx = (other.x - f.x) * f.dir;
     const int dy = other.y - f.y;
@@ -95,8 +107,15 @@ Hit contact(Fighter& f, const Fighter& other) {
             damage = skill.damage;
         control = skill.control;
     } else if (dx >= 0) {
-        if (f.pose == Punch && f.age >= 3 && f.age <= 7 && dx <= 108 && std::abs(dy) < 80)
+        const int start = std::abs(f.chain)==4 ? 6 : 3;
+        if (f.pose == Punch && f.age >= start && f.age <= start+4 && dx <= 108 && std::abs(dy) < 80) {
+            if (f.chain && other.pose != Block) {
+                f.connected = true;
+                const int lock = f.chain == 4 ? 24 : f.chain == -4 ? 32 : 0;
+                return {comboDamage[std::abs(f.chain)], lock, true, Punch, 0, f.chain};
+            }
             damage = hero.punch;
+        }
         if (f.pose == Kick && f.age >= 2 && f.age <= 16 && dx <= 125 && dy >= -145 && dy <= 70)
             damage = 14;
         if (f.pose == Rising && f.age >= 4 && f.age <= 13 && dx <= 105 && dy <= 150) {
@@ -112,20 +131,27 @@ Hit contact(Fighter& f, const Fighter& other) {
 void takeHit(Fighter& f, Hit hit, int away, int tick) {
     if (!hit.damage || !f.hp) return;
     f.hit = tick;
+    f.blow = hit.blow;
     f.blocked = f.pose == Block;
     const int damage = f.buff == Armor ? (hit.damage + 1) / 2 : hit.damage;
     f.damage = f.blocked ? std::max(1, (damage * 15 + 50) / 100) : damage;
     if (f.buff != Armor && !bound(f.pose) && (f.blocked || (hit.effect != Wheel && hit.effect != Dragon)))
-        f.x = clampX(f.x + away * (f.blocked ? 4 : 20));
+        f.x = clampX(f.x + away * (f.blocked ? 4 : hit.blow ? 10 : 20));
     f.hp = std::max(0, f.hp - f.damage);
     if (!f.hp) { pose(f, Down); return; }
     if (f.blocked) return;
+    f.chain = f.linkUntil = 0;
     f.pressure = 0;
     // Follow-up hits still hurt, but cannot reset a stun or chain hard control.
     if (f.buff == Armor || f.pose == Finisher || f.pose == Eclipse || controlled(f.pose)) return;
     if (hit.control && !f.resist) {
         f.rage = std::max(0, f.rage - 15);
-        if (hit.effect == Wheel) {
+        if (hit.effect == Punch) {
+            f.dir = -away;
+            f.lock = hit.control;
+            if (hit.blow < 0) f.y = f.vy = 0;
+            pose(f, hit.blow > 0 ? Reeling : Knocked);
+        } else if (hit.effect == Wheel) {
             f.y = f.vy = 0;
             f.lock = trapTicks;
             pose(f, Trapped);
@@ -170,6 +196,7 @@ void burn(Fighter& f, int tick) {
     f.hp = std::max(0, f.hp - 3);
     f.hit = tick;
     f.damage = 3;
+    f.blow = 0;
     f.blocked = false;
     if (!f.hp) pose(f, Down);
 }
@@ -184,7 +211,8 @@ void ignite(Fighter& f, Fighter& target, int facing) {
 }
 }
 
-Match::Match(int first, int second) {
+Match::Match(int first, int second, std::uint32_t seed)
+    : strikeSeed(seed ? seed : (std::random_device{}() | 1u)) {
     resetRound(first, second);
 }
 
@@ -228,6 +256,7 @@ void Match::input(int seat, int keys, int sequence) {
 void Match::move(Fighter& f, int facing) {
     const auto& hero = heroes[f.id];
     ++f.age;
+    if (f.blow && tick-f.hit > 32) f.blow = 0;
     if (tick > f.pressureUntil) f.pressure = 0;
     if (f.fatigue) --f.fatigue;
     if (f.cool) --f.cool;
@@ -287,8 +316,17 @@ void Match::move(Fighter& f, int facing) {
                 cool = hero.moves[button].cooldown;
             } else if (keys & Strike) {
                 pose(f, air ? Kick : (keys & Up) ? Rising : (keys & Low) ? Sweep : Punch);
+                if (!f.id && f.pose == Punch) {
+                    if (tick <= f.linkUntil) f.chain += f.chain > 0 ? 1 : -1;
+                    else f.chain = opener(strikeSeed);
+                    f.linkUntil = 0;
+                }
             } else pose(f, air ? Air : dx ? Walk : Idle);
         }
+    } else if (f.pose == Punch && std::abs(f.chain)>1 && f.age<=3) {
+        f.x += 4 * f.dir;
+    } else if (f.pose == Reeling && f.age>=6 && f.age<16) {
+        f.x -= (16-f.age)*f.dir;
     } else if (f.pose == Dragon) {
         if (f.age == 4) f.vy = 15;
         if (f.age <= 7 && !f.connected) f.x += 5 * f.dir;
@@ -312,6 +350,8 @@ void Match::move(Fighter& f, int facing) {
             f.orbDamage = boost(f, skill.damage);
         }
     }
+    if (f.chain && f.pose != Punch && (f.pose > Walk || tick > f.linkUntil))
+        f.chain = f.linkUntil = 0;
     f.x = clampX(f.x);
     if (f.vy || f.y) {
         f.y = std::max(0, f.y + f.vy);
@@ -349,8 +389,10 @@ void Match::step() {
     // Award both gains before either loss to keep simultaneous hits symmetric.
     for (int i=0; i<2; ++i) {
         auto& attacker = fighters[1-i];
-        if (hits[i].damage && hits[i].normal && fighters[i].pose != Block)
+        if (hits[i].damage && hits[i].normal && fighters[i].pose != Block) {
             attacker.rage = std::min(100, attacker.rage + 20);
+            if (hits[i].blow && std::abs(hits[i].blow)<4) attacker.linkUntil = tick + linkWindow;
+        }
     }
     burn(a,tick);
     burn(b,tick);
@@ -381,6 +423,15 @@ Json::Value Match::view() const {
     out["roundWinner"] = roundWinner;
     out["round"] = 1 + score[0] + score[1] - (roundWinner >= 0 ? 1 : 0);
     for (int points : score) out["score"].append(points);
+    if (!fighters[0].id || !fighters[1].id) {
+        auto& strikes = out["strikes"];
+        strikes.append(strikeSeed);
+        for (const auto& f : fighters) {
+            strikes.append(f.chain);
+            strikes.append(f.linkUntil);
+            strikes.append(f.blow);
+        }
+    }
     for (int seat = 0; seat < 2; ++seat) {
         const auto& f = fighters[seat];
         Json::Value p;
@@ -425,7 +476,7 @@ Json::Value Match::view() const {
 }
 
 namespace arena {
-Timeline::Timeline(int a, int b) : current(a,b) {
+Timeline::Timeline(int a, int b, std::uint32_t seed) : current(a,b,seed) {
     history.push_back({current,{}});
 }
 
