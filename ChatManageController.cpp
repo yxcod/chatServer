@@ -94,7 +94,10 @@ bool bindGame(const WebSocketConnectionPtr& conn, const Json::Value& q) {
         if (link.udp) gameudp::revoke(user);
         const int port = wantsUdp ? gameudp::open(user,room,link.grant) : 0;
         link.udp = port != 0;
-        if (link.udp) bound["udpPort"] = port;
+        if (link.udp) {
+            bound["udpPort"] = port;
+            bound["udpInputs"] = 3;
+        }
         link.grant.clear();
         conn->setContext(std::make_shared<Identity>(Identity{lane, user}));
         conn->send(bound.toStyledString());

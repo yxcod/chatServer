@@ -104,17 +104,19 @@ class Service {
             sockaddr_in source{};
             Length length = sizeof(source);
             const auto n = recvfrom(fd,data,sizeof(data),0,reinterpret_cast<sockaddr*>(&source),&length);
-            if (n == 46 || n == 49) receive(data,static_cast<int>(n),source);
+            if (n == 46 || n == 49 || n == 61 || n == 73) receive(data,static_cast<int>(n),source);
         }
     }
     // id[16] | counter BE32 | typed body | HMAC-SHA256[0:16].
     bool sendPacket(const std::string& id, Session& s, const std::string& body) {
-        auto bytes = id + pack(++s.sent) + body;
+        auto bytes = id + pack(s.sent+1) + body;
         auto tag = mac(s.key,bytes);
         if (tag.empty()) return false;
         bytes += tag;
         const int n = static_cast<int>(bytes.size());
-        return sendto(fd,bytes.data(),n,0,reinterpret_cast<sockaddr*>(&s.peer),sizeof(s.peer)) == n;
+        if (sendto(fd,bytes.data(),n,0,reinterpret_cast<sockaddr*>(&s.peer),sizeof(s.peer)) != n) return false;
+        ++s.sent;
+        return true;
     }
     void receive(const char* data, int n, const sockaddr_in& from) {
         const std::string id(data,16);
@@ -127,7 +129,7 @@ class Service {
         // Independently reject replays per type without allowing late probes
         // from an old NAT endpoint to move the session back.
         const bool probe = n==46 && data[20]=='P';
-        if (!probe && !(n==49 && data[20]=='I')) return;
+        if (!probe && !((n==49 || n==61 || n==73) && data[20]=='I')) return;
         const bool same = from.sin_addr.s_addr == s.peer.sin_addr.s_addr &&
                           from.sin_port == s.peer.sin_port;
         if (!same && (!probe || counter <= s.lastInput)) return;
@@ -160,14 +162,23 @@ class Service {
         } else if (s.verified!=Clock::time_point{} &&
                    now-s.verified < 1200ms) {
             // Only ordered inputs for this seat, never client-supplied room IDs.
-            const auto seq=word(data+21), at=word(data+25), keys=word(data+29);
-            if (!seq || seq>2147483647 || at>2147483647 || keys>1023) return;
+            // Authenticate and validate the complete batch before applying
+            // any edge. Timeline still requires the next exact seat sequence.
+            for (int pos=21; pos<n-16; pos+=12) {
+                const auto seq=word(data+pos), at=word(data+pos+4), keys=word(data+pos+8);
+                if (!seq || seq>2147483647 || at>2147483647 || keys>1023 ||
+                    (keys & 192)==192) return;
+                if (pos>21 && (seq!=word(data+pos-12)%2147483647+1 ||
+                               at<word(data+pos-8))) return;
+            }
             Json::Value q;
             q["roomId"]=s.room;
-            q["seq"]=static_cast<int>(seq);
-            q["at"]=static_cast<int>(at);
-            q["keys"]=static_cast<int>(keys);
-            arenaInput(s.user,q,true);
+            for (int pos=21; pos<n-16; pos+=12) {
+                q["seq"]=static_cast<int>(word(data+pos));
+                q["at"]=static_cast<int>(word(data+pos+4));
+                q["keys"]=static_cast<int>(word(data+pos+8));
+                arenaInput(s.user,q,true);
+            }
         }
     }
     void erase(const std::string& user) {

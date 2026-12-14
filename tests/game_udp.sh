@@ -12,7 +12,7 @@ ${CXX:-c++} -std=c++17 -pthread -I. -I/opt/homebrew/include -I/usr/include/jsonc
 #include <iostream>
 std::atomic<int> inputs{0};
 bool arenaInput(const std::string& user,const Json::Value& q,bool fast) {
-    assert(fast && user=="a" && q["roomId"]=="room" && q["seq"]==1 && q["at"]==3 && q["keys"]==8);
+    assert(fast && user=="a" && q["roomId"]=="room" && q["seq"].asInt()>=1 && q["at"]==3 && q["keys"]==8);
     ++inputs;
     return true;
 }
@@ -87,14 +87,20 @@ send(6,b'I'+struct.pack('!III',1,3,8))
 send(5,b'P'+cookie+bytes(1))
 assert read()==b'A'+struct.pack('!I',5)+cookie
 assert ask('count')==2
+batch=b'I'+b''.join(struct.pack('!III',seq,3,8) for seq in [1,2,3])
+send(7,batch,True)
+send(8,batch[:-12]+batch[1:13]) # invalid suffix, reject whole batch
+send(9,batch)
+send(9,batch)
 send(5,b'P'+cookie+bytes(1))
 silence()
+assert ask('count')==5
 s.close()
 s=udp()
-send(7,b'P'+cookie+b'\1')
+send(10,b'P'+cookie+b'\1')
 assert read()[5:]!=cookie and not ask('room')
 ask('close')
-send(8,ping)
+send(11,ping)
 silence()
 p.stdin.close()
 assert p.wait()==0
