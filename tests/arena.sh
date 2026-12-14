@@ -28,6 +28,60 @@ void winRound(Match& m, int seat) {
 }
 
 int main(){
+    for (int seat : {0,1}) {
+        Match duel(0,0);
+        auto play = [&](int n, int k=0){ run(duel,n,seat?0:k,seat?k:0); };
+        auto player = [&]{return duel.view()["fighters"][seat];};
+        auto enemy = [&]{return duel.view()["fighters"][1-seat];};
+        const int forward = seat ? Left : Right, back = seat ? Right : Left;
+        play(countdown);
+        play(76,forward);
+        play(1,Up|Skill);
+        play(12);
+        assert(player()["pose"]==Dragon && enemy()["pose"]==Lifted);
+        assert(enemy()["y"].asInt()==player()["y"].asInt()+28);
+        play(28);
+        assert(enemy()["y"]==0 && player()["y"]==0 && enemy()["hp"]==239);
+        for(int i=0;i<240 && player()["rage"]!=100;i++)
+            play(1,std::abs(player()["x"].asInt()-enemy()["x"].asInt())>100?forward:Strike);
+        play(18);
+        play(3,back);
+        play(1,forward|Alt);
+        assert(player()["pose"]==Wheel);
+        for(int i=0;i<25 && enemy()["pose"]!=Trapped;i++) play(1);
+        assert(enemy()["pose"]==Trapped && player()["canUlt"].asBool());
+        Match timed=duel;
+        const int hp=enemy()["hp"].asInt();
+        run(timed,90);
+        assert(timed.view()["fighters"][1-seat]["hp"]==hp-15);
+        assert(timed.view()["fighters"][1-seat]["pose"]==Idle);
+        play(89);
+        play(1,Ultimate);
+        assert(player()["pose"]==Eclipse && player()["rage"]==0 && enemy()["pose"]==Sealed);
+        play(36);
+        assert(enemy()["hp"]==hp-15);
+        play(1);
+        assert(enemy()["hp"]==hp-95);
+        play(85);
+        assert(enemy()["hp"]==hp-95 && enemy()["pose"]==Idle);
+    }
+    // A delayed turn + throw replays the original retreat, including a tap
+    // released in the same simulation tick. No new wire key is necessary.
+    Timeline direct(0,1),late(0,1);
+    for(auto* t : {&direct,&late}){
+        for(int i=0;i<countdown;++i)t->step();
+        assert(t->input(0,Left,1,countdown));
+        t->step();
+        assert(t->view(true)["replay"]["blaze"][0].asInt()>countdown);
+        if(t==&late)for(int i=0;i<7;++i)t->step();
+        assert(t->input(0,Right|Alt,2,countdown+1));
+        assert(t->input(0,0,3,countdown+1));
+        if(t==&direct)for(int i=0;i<7;++i)t->step();
+        assert(t->view()["fighters"][0]["pose"]==Wheel);
+        for(int i=0;i<50;++i)t->step();
+        assert(t->view()["fighters"][1]["pose"]==Trapped);
+    }
+    assert(direct.view(true)==late.view(true));
     Match m(0,1);
     run(m,countdown,Strike,Skill);
     assert(m.view()["fighters"][0]["hp"]==265);

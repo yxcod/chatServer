@@ -6,6 +6,10 @@ namespace arena {
 namespace {
 // Keep the order and integer tick values in sync with the offline simulation.
 enum Kind { Dash=1, Bolt, Wave, Armor, Haste, Fury, Regen };
+constexpr int reversalTicks = 16, wheelBuffer = 1024, wheelSpeed = 13;
+constexpr int trapTicks = 90, eclipseHit = 38, eclipseDuration = 54;
+bool bound(int p) { return p == Trapped || p == Sealed; }
+bool controlled(int p) { return bound(p) || p == Lifted || p == Launched || p == Stunned; }
 // Power: speed for dash/bolt, radius for wave, ticks for buffs.
 // Control: positive = stun ticks, negative = launch velocity.
 struct Move { int kind, damage, power, control, cooldown; };
@@ -43,6 +47,10 @@ int duration(const Fighter& f) {
         case Kick: return 21;
         case Special: case Burst: case Secret: return 30;
         case Finisher: return 38;
+        case Dragon: return 36;
+        case Wheel: return 30;
+        case Eclipse: return eclipseDuration;
+        case Lifted: case Trapped: case Sealed: return f.lock;
         case Hurt: return 8;
         case Launched: case Stunned: return f.lock;
         case Rising: return 26;
@@ -50,24 +58,32 @@ int duration(const Fighter& f) {
         default: return 0;
     }
 }
-bool canUlt(const Fighter& f) {
-    return !f.fatigue && f.rage == 100 && !f.y && (!duration(f) || (f.pose == Punch && f.connected))
+bool canUlt(const Fighter& f, bool trapped = false) {
+    return !f.fatigue && f.rage == 100 && !f.y && (!duration(f) || (f.pose == Punch && f.connected)
+        || (f.pose == Wheel && trapped))
         && (heroes[f.id].moves[3].kind != Bolt || f.orb < 0);
 }
 int boost(const Fighter& f, int damage) {
     return f.buff == Fury ? damage * 3 / 2 : damage;
 }
-struct Hit { int damage = 0, control = 0; bool normal = false; };
+struct Hit { int damage = 0, control = 0; bool normal = false; int effect = Idle, height = 0; };
 Hit contact(Fighter& f, const Fighter& other) {
     const int dx = (other.x - f.x) * f.dir;
     const int dy = other.y - f.y;
     const auto& hero = heroes[f.id];
+    if (f.pose == Eclipse && f.age == eclipseHit && other.pose == Sealed)
+        return {80, 0, false, Eclipse};
     // A projectile can land while the caster is punching. Preserve its source.
     if (f.orb >= 0 && std::abs(f.orb - other.x) < 42 && other.y < 80) {
         f.orb = -1;
+        if (f.id == 0 && f.orbSlot == 1) return {10, trapTicks, false, Wheel};
         return {f.orbDamage, hero.moves[f.orbSlot].control};
     }
     if (f.connected) return {};
+    if (f.pose == Dragon && f.age >= 4 && f.age <= 11 && dx >= 0 && dx <= 122 && dy >= -68 && dy <= 140) {
+        f.connected = true;
+        return {26, -f.vy, false, Dragon, f.y};
+    }
     const int index = slot(f.pose);
     int damage = 0, control = 0;
     if (index >= 0) {
@@ -94,21 +110,34 @@ Hit contact(Fighter& f, const Fighter& other) {
     return {boost(f, damage), control, f.pose == Punch};
 }
 void takeHit(Fighter& f, Hit hit, int away, int tick) {
-    if (!hit.damage) return;
+    if (!hit.damage || !f.hp) return;
     f.hit = tick;
     f.blocked = f.pose == Block;
     const int damage = f.buff == Armor ? (hit.damage + 1) / 2 : hit.damage;
     f.damage = f.blocked ? std::max(1, (damage * 15 + 50) / 100) : damage;
-    if (f.buff != Armor) f.x = clampX(f.x + away * (f.blocked ? 4 : 20));
+    if (f.buff != Armor && !bound(f.pose) && (f.blocked || (hit.effect != Wheel && hit.effect != Dragon)))
+        f.x = clampX(f.x + away * (f.blocked ? 4 : 20));
     f.hp = std::max(0, f.hp - f.damage);
     if (!f.hp) { pose(f, Down); return; }
     if (f.blocked) return;
     f.pressure = 0;
     // Follow-up hits still hurt, but cannot reset a stun or chain hard control.
-    if (f.buff == Armor || f.pose == Finisher || f.pose == Launched || f.pose == Stunned) return;
+    if (f.buff == Armor || f.pose == Finisher || f.pose == Eclipse || controlled(f.pose)) return;
     if (hit.control && !f.resist) {
         f.rage = std::max(0, f.rage - 15);
-        if (hit.control < 0) {
+        if (hit.effect == Wheel) {
+            f.y = f.vy = 0;
+            f.lock = trapTicks;
+            pose(f, Trapped);
+        } else if (hit.effect == Dragon) {
+            // Travel with the fist, then fall under the same gravity without horizontal knockback.
+            f.dir = -away;
+            f.y = hit.height + 28;
+            f.vy = -hit.control;
+            f.lock = 0;
+            for (int h = f.y, v = f.vy; h > 0; h += v--) ++f.lock;
+            pose(f, Lifted);
+        } else if (hit.control < 0) {
             f.dir = -away;
             f.vy = -hit.control;
             f.lock = 2 * f.vy + 3;
@@ -134,7 +163,24 @@ void pressureOnBlock(Fighter& attacker, const Fighter& target, int tick) {
     }
     attacker.pressure = attacker.buffered = 0;
     attacker.fatigue = fatigueTicks;
-    if (attacker.pose != Stunned && attacker.pose != Launched) pose(attacker, Tired);
+    if (!controlled(attacker.pose)) pose(attacker, Tired);
+}
+void burn(Fighter& f, int tick) {
+    if (f.pose != Trapped || !f.age || f.age % 15) return;
+    f.hp = std::max(0, f.hp - 3);
+    f.hit = tick;
+    f.damage = 3;
+    f.blocked = false;
+    if (!f.hp) pose(f, Down);
+}
+void ignite(Fighter& f, Fighter& target, int facing) {
+    if (f.id || target.pose != Trapped || !(f.pressed & Ultimate) || !canUlt(f,true)) return;
+    f.dir = facing;
+    f.rage = f.buffered = 0;
+    pose(f, Eclipse);
+    pose(target, Sealed);
+    target.lock = eclipseHit + 6;
+    target.resist = std::max(target.resist, target.lock + rate);
 }
 }
 
@@ -158,11 +204,19 @@ void Match::input(int seat, int keys, int sequence) {
     if (over() || roundWinner != -2) return;
     auto& f = fighters[seat];
     int tapped = keys & ~f.held;
-    if (!canUlt(f)) tapped &= ~Ultimate;
+    if (!canUlt(f, fighters[1-seat].pose == Trapped)) tapped &= ~Ultimate;
+    const int facing = f.x <= fighters[1-seat].x ? 1 : -1;
+    const int back = facing > 0 ? Left : Right, forward = facing > 0 ? Right : Left;
+    if (!f.id && roundTick >= countdown && ((keys & 3) == back || (f.held & 3) == back))
+        f.reversal = facing * (tick + reversalTicks);
     f.pressed |= tapped;
     constexpr int attacks = Jump | Strike | Skill | Alt;
     if (tapped & attacks) {
         f.buffered = keys & (attacks | Up | Low);
+        // Only server-observed direction edges can set this internal flag.
+        if ((tapped & Alt) && (keys & 3) == forward && f.reversal * facing >= tick && f.reversal)
+            f.buffered |= wheelBuffer;
+        f.reversal = 0;
         f.expires = tick + 7;
     }
     f.held = keys;
@@ -189,7 +243,8 @@ void Match::move(Fighter& f, int facing) {
     int keys = (f.held & ~Ultimate) | f.pressed;
     f.pressed = 0;
     if (f.orb >= 0) {
-        f.orb += hero.moves[f.orbSlot].power * f.orbDir;
+        const int speed = !f.id && f.orbSlot == 1 ? wheelSpeed : hero.moves[f.orbSlot].power;
+        f.orb += speed * f.orbDir;
         if (f.orb < 0 || f.orb > 1000) f.orb = -1;
     }
     if (duration(f) && f.age >= duration(f)) pose(f, Idle);
@@ -223,13 +278,24 @@ void Match::move(Fighter& f, int facing) {
             f.x += dx * (hero.speed + (f.buff == Haste ? 3 : 0));
             const int action = (keys & Skill) ? ((keys & Low) ? 2 : 0) : (keys & Alt) ? 1 : -1;
             int& cool = action == 2 ? f.secretCool : action == 1 ? f.altCool : f.cool;
-            if (!air && action >= 0 && !cool && (hero.moves[action].kind != Bolt || f.orb < 0)) {
-                pose(f, action == 2 ? Secret : action == 1 ? Burst : Special);
+            const bool wheel = !f.id && action == 1 && (keys & wheelBuffer);
+            if (!air && action >= 0 && !cool && (f.orb < 0 || (!wheel && hero.moves[action].kind != Bolt))) {
+                if (wheel) pose(f, Wheel);
+                else if (!f.id && action == 0 && (keys & Up)) pose(f, Dragon);
+                else pose(f, action == 2 ? Secret : action == 1 ? Burst : Special);
                 cool = hero.moves[action].cooldown;
             } else if (keys & Strike) {
                 pose(f, air ? Kick : (keys & Up) ? Rising : (keys & Low) ? Sweep : Punch);
             } else pose(f, air ? Air : dx ? Walk : Idle);
         }
+    } else if (f.pose == Dragon) {
+        if (f.age == 4) f.vy = 15;
+        if (f.age <= 7 && !f.connected) f.x += 5 * f.dir;
+    } else if (f.pose == Wheel && f.age == 9) {
+        f.orbSlot = 1;
+        f.orbDir = f.dir;
+        f.orb = f.x + 50 * f.dir;
+        f.orbDamage = 10;
     } else if (f.pose == Kick) {
         f.x += 4 * f.dir;
     } else if (f.pose == Launched && f.age < 12) {
@@ -266,12 +332,16 @@ void Match::step() {
     auto& a = fighters[0];
     auto& b = fighters[1];
     const int facing = a.x <= b.x ? 1 : -1;
+    // Convert the trap before either seat advances, including its final tick.
+    ignite(a,b,facing);
+    ignite(b,a,-facing);
     move(a, facing);
     move(b, -facing);
     if (a.y < 85 && b.y < 85 && std::abs(a.x-b.x) < 64) {
         const int mid = std::clamp((a.x+b.x)/2, 80, 920);
-        a.x = mid - facing*32;
-        b.x = mid + facing*32;
+        if (bound(a.pose)) b.x = clampX(a.x + facing*64);
+        else if (bound(b.pose)) a.x = clampX(b.x - facing*64);
+        else { a.x = mid - facing*32; b.x = mid + facing*32; }
     }
     // Resolve both contacts before applying either hit, allowing a double KO.
     const Hit hits[] = {contact(b,a), contact(a,b)};
@@ -281,6 +351,8 @@ void Match::step() {
         if (hits[i].damage && hits[i].normal && fighters[i].pose != Block)
             attacker.rage = std::min(100, attacker.rage + 20);
     }
+    burn(a,tick);
+    burn(b,tick);
     takeHit(a, hits[0], -facing, tick);
     takeHit(b, hits[1], facing, tick);
     if (a.hp && b.hp && roundTick < endTick) {
@@ -308,7 +380,8 @@ Json::Value Match::view() const {
     out["roundWinner"] = roundWinner;
     out["round"] = 1 + score[0] + score[1] - (roundWinner >= 0 ? 1 : 0);
     for (int points : score) out["score"].append(points);
-    for (const auto& f : fighters) {
+    for (int seat = 0; seat < 2; ++seat) {
+        const auto& f = fighters[seat];
         Json::Value p;
         p["id"] = f.id;
         p["x"] = f.x;
@@ -317,7 +390,7 @@ Json::Value Match::view() const {
         p["hp"] = f.hp;
         p["maxHp"] = heroes[f.id].hp;
         p["rage"] = f.rage;
-        p["canUlt"] = roundWinner == -2 && canUlt(f);
+        p["canUlt"] = roundWinner == -2 && canUlt(f, fighters[1-seat].pose == Trapped);
         p["altCool"] = f.altCool;
         p["secretCool"] = f.secretCool;
         p["orbSlot"] = f.orbSlot;
@@ -412,6 +485,8 @@ Json::Value Timeline::view(bool rollback) const {
     auto& replay = state["replay"];
     replay["draws"] = current.draws;
     for (const auto& f : current.fighters) {
+        if (!current.fighters[0].id || !current.fighters[1].id)
+            replay["blaze"].append(f.reversal);
         replay["extra"].append(f.orbDamage);
         replay["extra"].append(f.pressureUntil);
         replay["extra"].append(f.pressed);
