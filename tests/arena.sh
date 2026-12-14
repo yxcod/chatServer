@@ -11,6 +11,7 @@ ${CXX:-c++} -std=c++17 -I. -I/opt/homebrew/include -I/usr/include/jsoncpp -L/opt
 #include <thread>
 #include <chrono>
 #include <iostream>
+#include <cmath>
 using namespace arena;
 void run(Match& m, int n, int a=0, int b=0) {
     while (n--) {m.input(0,a); m.input(1,b); m.step();}
@@ -270,7 +271,13 @@ int main(){
         synced.removeMember("elapsedMs");
         assert(synced==frame.update["state"]);
     }
-    assert(frame.arenaActive);
+    assert(frame.arenaActive && frame.nextArenaTick.time_since_epoch().count()>0);
+    std::this_thread::sleep_until(frame.nextArenaTick+std::chrono::milliseconds(2));
+    auto following=advanceArena("arena");
+    assert(following.nextArenaTick>frame.nextArenaTick);
+    auto gap=std::chrono::duration_cast<std::chrono::microseconds>(following.nextArenaTick-frame.nextArenaTick).count();
+    assert(std::abs(gap*rate-std::llround(gap*rate/1e6)*1000000)<rate);
+
     input["seq"] = -1;
     assert(!arenaInput("b",input));
     input["seq"] = 12;
@@ -294,6 +301,7 @@ int main(){
     handleGameRoom("b", hello, []{return "unused";});
     auto stream=nextFrame();
     assert(stream["serverMs"].isNumeric() && stream["serverMs"].asDouble()>=0);
+    assert(stream["readyUs"]>mixed["readyUs"] && stream["simUs"].isInt() && stream["lockUs"].isInt());
     auto pair=stream["state"]["fightersV1"];
     assert(pair.size()==2 && !stream["state"].isMember("fighters"));
     assert(pair[1].size()==32 && pair[1][25]==12 && pair[1][26]==Left);

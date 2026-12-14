@@ -1,6 +1,7 @@
 #pragma once
 #include <json/json.h>
 #include <functional>
+#include <chrono>
 #include <string>
 #include <unordered_set>
 #include <unordered_map>
@@ -11,6 +12,7 @@ struct GameRoomResult {
     std::string startArena;
     // The 60 Hz simulation can skip a broadcast without stopping the clock.
     bool arenaActive = false;
+    std::chrono::steady_clock::time_point nextArenaTick{};
     Json::Value reply;
     Json::Value update;
     std::unordered_map<std::string, Json::Value> personalUpdates;

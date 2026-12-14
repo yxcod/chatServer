@@ -245,11 +245,15 @@ void sendToUsers(const std::unordered_set<std::string>& userIds,
     for (const auto& recipient : recipients) recipient->send(payload);
 }
 
-void scheduleArena(const std::string& id)
+void scheduleArena(const std::string& id,
+                   std::chrono::steady_clock::time_point due = {})
 {
-    app().getLoop()->runAfter(1.0 / arena::rate, [id]() {
+    using Clock = std::chrono::steady_clock;
+    const double delay = due == Clock::time_point{} ? 1.0 / arena::rate :
+        std::chrono::duration<double>(due - Clock::now()).count();
+    app().getLoop()->runAfter(std::max(0.001, delay), [id]() {
         const auto frame = advanceArena(id);
-        if (frame.arenaActive) scheduleArena(id);
+        if (frame.arenaActive) scheduleArena(id,frame.nextArenaTick);
         if (!frame.recipients.empty()) sendToUsers(frame.recipients, frame.update);
     });
 }

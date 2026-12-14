@@ -63,6 +63,7 @@ struct Room {
     std::unique_ptr<mahjong::Table> table;
     std::unique_ptr<arena::Timeline> match;
     int lastFrame = -2;
+    int nextBroadcast = 0, broadcastPeriod = 2;
     bool inputChanged = false;
     // Short leases restore normal relay cadence even after an unclean disconnect.
     std::array<Clock::time_point,2> peerUntil{};
@@ -436,20 +437,28 @@ GameRoomResult advanceArena(const std::string& id) {
     auto& room = it->second;
     if (!room.match || room.phase != "playing") return frame;
     auto& match = *room.match;
-    const auto target = room.elapsed() * arena::rate / 1000;
+    const auto locked = Clock::now();
+    const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(locked-room.turnStart).count();
+    const int target = static_cast<int>(elapsed * arena::rate / 1000000);
     frame.arenaActive = true;
-    // Do not retransmit an unchanged tick. Sample input at 60 Hz while
-    // retaining the two-tick broadcast cadence between input edges.
-    const bool peer = room.rollback() && start < room.peerUntil[0] && start < room.peerUntil[1];
-    const int cadence = peer ? 6 : (room.inputChanged ? 1 : 2);
-    if (!match.over() && target - room.lastFrame < cadence) {
-        // Direct players receive checkpoints at 10 Hz. Still adjudicate every
-        // tick, so inputs are never applied to a stale frame between broadcasts.
-        if (!peer) return frame;
-        while (match.ticks() < target && !match.over()) match.step();
-        if (!match.over()) return frame;
-    }
+    // Anchor to the room epoch. Skip missed wakeups, never queue a burst.
+    frame.nextArenaTick = room.turnStart + std::chrono::microseconds(
+        ((target+1LL)*1000000 + arena::rate-1)/arena::rate);
+    const bool peer = room.rollback() && locked < room.peerUntil[0] && locked < room.peerUntil[1];
+    const int cadence = peer ? 6 : 2;
     while (match.ticks() < target && !match.over()) match.step();
+    const auto simulated = Clock::now();
+    // Tick even between broadcasts. A late callback must not shift the grid.
+    // An expedited input starts a fresh interval, as does a route change.
+    const bool edge = !peer && room.inputChanged;
+    if (room.broadcastPeriod != cadence) {
+        room.broadcastPeriod = cadence;
+        room.nextBroadcast = room.lastFrame + cadence;
+    }
+    if (!match.over() && (target == room.lastFrame || (!edge && target < room.nextBroadcast)))
+        return frame;
+    if (edge) room.nextBroadcast = target;
+    room.nextBroadcast += ((target-room.nextBroadcast)/cadence+1)*cadence;
     room.inputChanged = false;
     room.lastFrame = match.ticks();
     room.state = match.view(room.rollback());
@@ -467,6 +476,9 @@ GameRoomResult advanceArena(const std::string& id) {
         frame.update["roomId"] = id;
         const bool compact = room.players[0].arenaStream && room.players[1].arenaStream;
         frame.update["state"] = compact ? streamState(room.state) : room.state;
+        frame.update["simUs"] = static_cast<int>(std::chrono::duration_cast<std::chrono::microseconds>(simulated-locked).count());
+        frame.update["lockUs"] = static_cast<int>(std::chrono::duration_cast<std::chrono::microseconds>(locked-start).count());
+        frame.update["readyUs"] = Json::Int64(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-room.turnStart).count());
         frame.update["serverMs"] =
             std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count() / 1000.0;
     }
