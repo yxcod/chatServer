@@ -165,6 +165,7 @@
     <ClCompile Include="ChatService.cpp" />
     <ClCompile Include="EncryptUtil.cpp" />
     <ClCompile Include="FilesController.cpp" />
+    <ClCompile Include="ImageThumbnail.cpp" />
     <ClCompile Include="FileService.cpp" />
     <ClCompile Include="FriendRelationDao.cpp">
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
@@ -262,6 +263,7 @@
     <ClInclude Include="DatabaseConnectionPool.h" />
     <ClInclude Include="EncryptUtil.h" />
     <ClInclude Include="FilesController.h" />
+    <ClInclude Include="ImageThumbnail.h" />
     <ClInclude Include="UserLocationController.h" />
     <ClInclude Include="UserLocationDao.h" />
     <ClInclude Include="UserLocationModel.h" />

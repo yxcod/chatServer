@@ -1,4 +1,5 @@
 #include "GroupResourceController.h"
+#include "FilesController.h"
 
 #include <algorithm>
 #include <atomic>
@@ -245,6 +246,11 @@ void GroupResourceController::download(const drogon::HttpRequestPtr& req,
         if (!resource || !GroupMemberDao().isUserInGroup(resource->getGroupId(), userName)) { callback(reply(404, "Resource not found", drogon::k404NotFound)); return; }
         const auto path = kResourceRoot / std::to_string(resource->getGroupId()) / resource->getStoredName();
         if (!std::filesystem::is_regular_file(path)) { callback(reply(404, "Resource file not found", drogon::k404NotFound)); return; }
+        if (req->getParameter("thumb") == "1" && resource->getMimeType().rfind("image/", 0) == 0)
+        {
+            api::serveImage(req, path, resource->getMimeType(), std::move(callback));
+            return;
+        }
         auto response = drogon::HttpResponse::newFileResponse(path.string(), "", drogon::CT_CUSTOM, resource->getMimeType(), req);
         response->addHeader("Accept-Ranges", "bytes");
         response->addHeader("X-Content-Type-Options", "nosniff");

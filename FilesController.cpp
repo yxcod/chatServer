@@ -1,5 +1,7 @@
 #include "FilesController.h"
 #include "FileService.h"
+#include "ImageThumbnail.h"
+#include <trantor/utils/ConcurrentTaskQueue.h>
 #include <json/json.h>
 #include <algorithm>
 #include <cctype>
@@ -89,6 +91,36 @@ namespace {
 		stream << "\"" << std::hex << size << '-'
 			<< static_cast<long long>(modified) << "\"";
 		return stream.str();
+	}
+
+	drogon::HttpResponsePtr imageResponse(const std::filesystem::path& path,
+		const std::string& mime, bool preview, bool privacy, const std::string& validator) {
+		using namespace drogon;
+		const auto version = makeEtag(path);
+		const auto etag = preview ? "\"thumb1-" + version.substr(1) : version;
+		HttpResponsePtr response;
+		if (validator == etag) {
+			response = HttpResponse::newHttpResponse();
+			response->setStatusCode(k304NotModified);
+		} else {
+			auto bytes = preview ? api::thumbnail::jpeg(path, version, privacy) : std::string{};
+			// The source may expire or be replaced while the worker is decoding.
+			if (preview && makeEtag(path) != version)
+				return jsonResponse(404, "Image changed", k404NotFound);
+			if (!bytes.empty()) {
+				response = HttpResponse::newHttpResponse();
+				response->setContentTypeString("image/jpeg");
+				response->setBody(std::move(bytes));
+			} else {
+				response = HttpResponse::newFileResponse(path.string());
+				response->setContentTypeString(mime);
+			}
+			response->addHeader("X-Content-Type-Options", "nosniff");
+		}
+		response->addHeader("ETag", etag);
+		response->addHeader("Cache-Control", privacy
+			? "no-store, max-age=0" : "private, max-age=31536000, immutable");
+		return response;
 	}
 
 	void schedulePrivacyUploadCleanup(
@@ -281,24 +313,38 @@ namespace api {
 			return;
 		}
 
-		const auto etag = makeEtag(filePath);
-		if (req->getHeader("If-None-Match") == etag) {
-			auto response = HttpResponse::newHttpResponse();
-			response->setStatusCode(drogon::k304NotModified);
-			response->addHeader("ETag", etag);
-			response->addHeader("Cache-Control", req->getParameter("privacy") == "1"
-				? "no-store, max-age=0" : "private, max-age=31536000, immutable");
-			callback(response);
+		serveImage(req, filePath, mime, std::move(callback));
+	}
+
+	void serveImage(const HttpRequestPtr& req, const std::filesystem::path& filePath,
+		const std::string& mime, std::function<void(const HttpResponsePtr&)>&& callback)
+	{
+		const bool preview = req->getParameter("thumb") == "1";
+		const bool privacy = req->getParameter("privacy") == "1";
+		// Serialize CPU-heavy scaling off the event loop that also handles chat
+		// and arena traffic. Repeated requests reuse the first worker's result.
+		static trantor::ConcurrentTaskQueue previews(1, "image-preview");
+		if (preview && previews.getTaskCount() >= 256) {
+			callback(jsonResponse(503, "Image preview queue full", k503ServiceUnavailable));
 			return;
 		}
-
-		auto response = HttpResponse::newFileResponse(filePath.string());
-		response->setContentTypeString(mime);
-		response->addHeader("ETag", etag);
-		response->addHeader("Cache-Control", req->getParameter("privacy") == "1"
-			? "no-store, max-age=0" : "private, max-age=31536000, immutable");
-		response->addHeader("X-Content-Type-Options", "nosniff");
-		callback(response);
+		auto serve = [filePath, mime, preview, privacy, validator = req->getHeader("If-None-Match"),
+		              send = std::move(callback)] {
+			HttpResponsePtr response;
+			try {
+				response = imageResponse(filePath, mime, preview, privacy, validator);
+			} catch (const std::filesystem::filesystem_error&) {
+				response = jsonResponse(404, "Image not available", k404NotFound);
+			} catch (const std::exception&) {
+				response = jsonResponse(503, "Image temporarily unavailable", k503ServiceUnavailable);
+			}
+			send(response);
+		};
+		if (!preview) {
+			serve();
+			return;
+		}
+		previews.runTaskInQueue(std::move(serve));
 	}
 	// - userName: 用户名
 	// - imageName: 带扩展名的图片名

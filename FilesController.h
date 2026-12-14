@@ -1,10 +1,15 @@
 #pragma once
 
 #include <drogon/HttpController.h>
+#include <filesystem>
 
 using namespace drogon;
 
 namespace api {
+	// Only call after checking access, file location and type.
+	void serveImage(const HttpRequestPtr& req, const std::filesystem::path& filePath,
+		const std::string& mime, std::function<void(const HttpResponsePtr&)>&& callback);
+
 	class FilesController : public drogon::HttpController<FilesController> {
 	public:
 		METHOD_LIST_BEGIN
