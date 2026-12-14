@@ -10,6 +10,8 @@
 struct GameRoomResult {
     // Only the transition into playing schedules a new real-time clock.
     std::string startArena;
+    // Only a newly filled arena arms a selection timeout.
+    std::chrono::steady_clock::time_point pickDeadline{};
     // The 60 Hz simulation can skip a broadcast without stopping the clock.
     bool arenaActive = false;
     std::chrono::steady_clock::time_point nextArenaTick{};
@@ -26,6 +28,9 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& reques
 bool canUseGameRelay(const std::string& user, const std::string& roomId);
 bool arenaInput(const std::string& user, const Json::Value& input, bool fast = false);
 GameRoomResult advanceArena(const std::string& id);
+GameRoomResult finishArenaPick(const std::string& id,
+                               std::chrono::steady_clock::time_point deadline,
+                               std::chrono::steady_clock::time_point now);
 
 // Return only the other active seat. Never trust a destination from a client.
 GameRoomResult gameSignal(const std::string& user, const Json::Value& request);

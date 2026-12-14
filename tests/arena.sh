@@ -237,18 +237,20 @@ int main(){
     auto req=[](std::string user,std::string op,int id=0){
         Json::Value q;
         q["requestId"]="test";q["op"]=op;q["game"]="arena";q["roomId"]="arena";
-        q["fighter"]=id;
+        if (op=="fighter") q["fighter"]=id;
         return handleGameRoom(user,q,[]{return "arena";});
     };
     req("a","create");
     assert(req("a","fighter",7).reply["error"]=="invalid");
     req("a","fighter",6);
-    req("b","join");
+    const auto firstDeadline=req("b","join").pickDeadline;
     assert(req("c","join").reply["error"]=="full");
     assert(req("a","ready").startArena.empty());
     assert(req("a","fighter").reply["error"]=="phase");
     auto start=req("b","ready");
     assert(start.startArena=="arena");
+    assert(finishArenaPick("arena",firstDeadline,firstDeadline).startArena.empty());
+    assert(start.reply["room"]["state"]["fighters"][0]["id"]==6);
     assert(start.reply["room"]["state"]["fighters"][1]["id"]==0);
     assert(req("a","action").reply["error"]=="phase");
     assert(req("a","undoRequest").reply["error"]=="phase");
@@ -360,6 +362,48 @@ int main(){
     assert(!canUseGameRelay("a","arena"));
     signal["kind"]="hello";assert(gameSignal("b",signal).recipients.empty());
     assert(advanceArena("arena").recipients.empty() && !arenaInput("b",input));
+    using namespace std::chrono;
+    auto pick=[](const char* user,const char* op,int hero=-1){
+        Json::Value q;
+        q["requestId"]="select";q["op"]=op;q["game"]="arena";q["roomId"]="pick";
+        q["arenaStream"]=1;q["rollback"]=1;
+        if(hero>=0)q["fighter"]=hero;
+        return handleGameRoom(user,q,[]{return "pick";});
+    };
+    assert(!pick("host","create").reply["room"].isMember("pickRemainingMs"));
+    pick("host","fighter",2);
+    auto full=pick("guest","join");
+    auto due=full.pickDeadline;
+    assert(full.reply["room"]["pickRemainingMs"].asInt()>59000);
+    assert(full.reply["room"]["players"][1]["fighter"]==3);
+    assert(pick("guest","join").pickDeadline==steady_clock::time_point{});
+    auto preview=pick("guest","fighter",5);
+    assert(preview.recipients.count("host") && preview.update["room"]["players"][1]["fighter"]==5);
+    assert(!pick("stranger","summary").reply["room"].isMember("players"));
+    auto vacant=pick("guest","leave");
+    assert(!vacant.update["room"].isMember("pickRemainingMs"));
+    assert(vacant.update["room"]["players"][0]["fighter"]==2);
+    assert(finishArenaPick("pick",due,due).startArena.empty());
+    auto next=pick("replacement","join").pickDeadline;
+    assert(next>due && finishArenaPick("pick",due,next).startArena.empty());
+    assert(finishArenaPick("pick",next,next-milliseconds(1)).pickDeadline==next);
+    assert(pick("host","ready",7).reply["error"]=="invalid");
+    assert(pick("host","ready",4).update["room"]["players"][0]["fighter"]==4);
+    assert(pick("host","fighter",6).reply["error"]=="phase");
+    assert(pick("host","ready",1).reply["room"]["players"][0]["fighter"]==4);
+    pick("replacement","sync");
+    pick("replacement","fighter",4);
+    const auto timeout=finishArenaPick("pick",next,next);
+    const auto& started=timeout.update["room"];
+    assert(timeout.startArena=="pick" && timeout.recipients.size()==2);
+    assert(started["phase"]=="playing" && !started.isMember("pickRemainingMs"));
+    assert(started["state"].isMember("replay"));
+    for(int seat=0;seat<2;++seat){
+        assert(started["players"][seat]["ready"]==true);
+        assert(started["state"]["fighters"][seat]["id"]==4);
+    }
+    assert(pick("replacement","ready",6).reply["error"]=="phase");
+    assert(finishArenaPick("pick",next,next+seconds(1)).startArena.empty());
     std::cout<<"Arena combat, timing, arbitration and room checks passed\n";
 }
 CPP

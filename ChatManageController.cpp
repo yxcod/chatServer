@@ -261,6 +261,18 @@ void scheduleArena(const std::string& id,
     });
 }
 
+void scheduleArenaPick(const std::string& id, std::chrono::steady_clock::time_point deadline)
+{
+    using Clock = std::chrono::steady_clock;
+    const auto delay = std::chrono::duration<double>(deadline - Clock::now()).count();
+    app().getLoop()->runAfter(std::max(0.001, delay), [id, deadline]() {
+        const auto result = finishArenaPick(id, deadline, Clock::now());
+        if (result.pickDeadline != Clock::time_point{}) scheduleArenaPick(id, deadline);
+        if (!result.startArena.empty()) scheduleArena(result.startArena);
+        if (!result.recipients.empty()) sendToUsers(result.recipients, result.update);
+    });
+}
+
 void sendPrivacyDestroy(const PrivacyMessageState& state,
                         const std::unordered_set<std::string>& userIds,
                         const std::string& reason)
@@ -792,6 +804,8 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
         const auto result = handleGameRoom(connectedUserName(conn), jsonMsg,
             [] { return drogon::utils::getUuid(); });
         conn->send(jsonString(result.reply));
+        if (result.pickDeadline != std::chrono::steady_clock::time_point{})
+            scheduleArenaPick(result.reply["room"]["roomId"].asString(), result.pickDeadline);
         if (!result.startArena.empty()) scheduleArena(result.startArena);
         if (!result.recipients.empty()) sendToUsers(result.recipients, result.update);
         for (const auto& item : result.personalUpdates)
