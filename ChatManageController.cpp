@@ -1,6 +1,7 @@
 #include "ChatManageController.h"
 #include "FriendRelationDao.h"
 #include "GameRoomService.h"
+#include "GamePresence.h"
 #include "GameUdpService.h"
 #include "Arena.h"
 #include <drogon/utils/Utilities.h>
@@ -38,6 +39,8 @@ struct GameLink {
 };
 // Access only under connMutex. Removing the chat session invalidates both links.
 std::unordered_map<std::string, std::array<GameLink, 2>> gameLinks;
+
+GamePresence gamePresence;
 
 void revokeLinks(const std::string& user) {
     auto it = gameLinks.find(user);
@@ -246,6 +249,17 @@ void sendToUsers(const std::unordered_set<std::string>& userIds,
         }
     }
     for (const auto& recipient : recipients) recipient->send(payload);
+}
+
+// The notification carries no game ID. Reading it requires a fresh friend
+// check on the viewer's connection, never on the player's heartbeat path.
+void refreshProfiles(const GamePresence::Viewers& viewers, const std::string& user)
+{
+    if (viewers.empty()) return;
+    Json::Value event;
+    event["type"] = "profileGameChanged";
+    event["userName"] = user;
+    sendToUsers(viewers, event);
 }
 
 void scheduleArena(const std::string& id,
@@ -471,17 +485,20 @@ ChatWSServer* ChatWSServer::GetInstance()
 void ChatWSServer::closeConnectionByUser(const std::string& userName)
 {
     WebSocketConnectionPtr connection;
+    GamePresence::Viewers viewers;
     {
         std::lock_guard<std::mutex> lock(connMutex);
         auto it = onlineUsers.find(userName);
         if (it != onlineUsers.end())
         {
             connection = it->second;
+            viewers = gamePresence.disconnect(userName);
             revokeLinks(userName);
             onlineUsers.erase(it);
         }
     }
     if (!connection) return;
+    refreshProfiles(viewers, userName);
     if (connection->connected()) connection->shutdown();
     broadcastPresence(userName, false);
 }
@@ -722,6 +739,7 @@ void ChatWSServer::handleNewConnection(const HttpRequestPtr& req,
 
     conn->setContext(std::make_shared<Identity>(Identity{Chat, userName}));
     WebSocketConnectionPtr previousConnection;
+    GamePresence::Viewers viewers;
     {
         std::lock_guard<std::mutex> lock(connMutex);
         const auto existing = onlineUsers.find(userName);
@@ -729,9 +747,11 @@ void ChatWSServer::handleNewConnection(const HttpRequestPtr& req,
         {
             previousConnection = existing->second;
         }
+        viewers = gamePresence.disconnect(userName);
         revokeLinks(userName);
         onlineUsers[userName] = conn;
     }
+    refreshProfiles(viewers, userName);
 
     if (previousConnection && previousConnection->connected())
     {
@@ -813,12 +833,43 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
         return;
     }
 
+    if (msgType == "watchProfileGame")
+    {
+        const auto viewer = connectedUserName(conn);
+        if (viewer.empty() || !jsonMsg["target"].isString()) return;
+        const auto target = jsonMsg["target"].asString();
+        if (target.size() > 50) return;
+        const bool allowed = !target.empty() &&
+            (viewer == target || FriendRelationDao().hasAcceptedRelation(viewer, target));
+        Json::Value reply;
+        reply["type"] = "profileGame";
+        reply["userName"] = target;
+        {
+            std::lock_guard<std::mutex> lock(connMutex);
+            const auto it = onlineUsers.find(viewer);
+            if (it == onlineUsers.end() || it->second != conn) return;
+            reply["gameId"] = gamePresence.watch(viewer, target, allowed);
+        }
+        if (!target.empty()) conn->send(jsonString(reply));
+        return;
+    }
+
     // 心跳处理
     if (msgType == "ping")
     {
-        const std::string authenticatedUser = connectedUserName(conn);
-        if (authenticatedUser.empty() ||
+        const auto& authenticatedUser = identity->user;
+        if (!jsonMsg["userName"].isString() ||
             authenticatedUser != jsonMsg["userName"].asString()) return;
+        const auto game = jsonMsg["playingGame"].isString()
+            ? jsonMsg["playingGame"].asString() : std::string{};
+        GamePresence::Viewers viewers;
+        {
+            std::lock_guard<std::mutex> lock(connMutex);
+            const auto it = onlineUsers.find(authenticatedUser);
+            if (it == onlineUsers.end() || it->second != conn) return;
+            viewers = gamePresence.heartbeat(authenticatedUser, game);
+        }
+        refreshProfiles(viewers, authenticatedUser);
         UserInfoService userInfoService;
         userInfoService.handleHeartbeat(authenticatedUser);
         return;
@@ -1373,6 +1424,7 @@ void ChatWSServer::handleConnectionClosed(const WebSocketConnectionPtr& conn)
     }
     if (!identity || identity->lane != Chat) return;
     std::string disconnectedUser;
+    GamePresence::Viewers viewers;
     {
         std::lock_guard<std::mutex> lock(connMutex);
         for (auto it = onlineUsers.begin(); it != onlineUsers.end(); ++it)
@@ -1380,6 +1432,7 @@ void ChatWSServer::handleConnectionClosed(const WebSocketConnectionPtr& conn)
             if (it->second == conn)
             {
                 disconnectedUser = it->first;
+                viewers = gamePresence.disconnect(disconnectedUser);
                 revokeLinks(disconnectedUser);
                 onlineUsers.erase(it);
                 break;
@@ -1389,6 +1442,7 @@ void ChatWSServer::handleConnectionClosed(const WebSocketConnectionPtr& conn)
 
     // 旧连接可能在同一用户重连后才关闭，此时不能把新会话标记为离线。
     if (disconnectedUser.empty()) return;
+    refreshProfiles(viewers, disconnectedUser);
     HeartbeatManager::GetInstance().handleDisconnect(disconnectedUser);
     broadcastPresence(disconnectedUser, false);
 }

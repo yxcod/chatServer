@@ -343,6 +343,7 @@
     <ClInclude Include="UserSpaceDao.h" />
     <ClInclude Include="UserSpaceModel.h" />
     <ClInclude Include="UserSpaceService.h" />
+    <ClInclude Include="GamePresence.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

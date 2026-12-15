@@ -6,6 +6,7 @@ trap 'rm -rf "$tmp"' EXIT
 ${CXX:-c++} -std=c++17 -I. -I/opt/homebrew/include -I/usr/include/jsoncpp -L/opt/homebrew/lib \
     UserSpaceService.cpp -x c++ - -ljsoncpp -o "$tmp/test" <<'CPP'
 #include "UserSpaceService.h"
+#include "GamePresence.h"
 #include "UserSpaceDao.h"
 #include "UserBlockDao.h"
 #include <cassert>
@@ -47,6 +48,31 @@ bool UserSpaceDao::deleteMessage(std::uint64_t, const std::string&, std::uint64_
 
 int main()
 {
+    GamePresence live;
+    const auto start = GamePresence::Clock::now();
+    using namespace std::chrono_literals;
+    assert(live.watch("friend", "alice", true, start).empty());
+    assert(live.watch("stranger", "alice", false, start).empty());
+    assert(live.heartbeat("alice", "arena", start) == GamePresence::Viewers{"friend"});
+    assert(live.watch("friend", "alice", true, start) == "arena");
+    assert(live.watch("stranger", "alice", false, start).empty());
+    assert(live.heartbeat("alice", "arena", start + 15s).empty());
+    assert(live.watch("friend", "alice", true, start + 31s) == "arena");
+    assert(live.watch("friend", "alice", true, start + 45s).empty());
+    assert(live.heartbeat("alice", "arena", start + 46s).count("friend"));
+    assert(live.heartbeat("alice", "unknown", start + 47s).count("friend"));
+    assert(live.watch("friend", "alice", true, start + 47s).empty());
+    assert(live.heartbeat("alice", "mahjong", start + 48s).count("friend"));
+    assert(live.heartbeat("alice", "", start + 49s).count("friend"));
+    assert(live.heartbeat("alice", "xiangqi", start + 50s).count("friend"));
+    assert(live.disconnect("alice").count("friend"));
+    assert(live.watch("friend", "alice", true).empty());
+    assert(live.watch("friend", "alice", false).empty());
+    assert(live.heartbeat("alice", "arena").empty());
+    assert(live.watch("friend", "alice", true) == "arena");
+    assert(live.watch("friend", "bob", true).empty());
+    assert(live.heartbeat("alice", "").empty());
+    assert(live.heartbeat("bob", "gomoku", start + 100s).empty());
     UserSpaceService service;
     Json::Value q;
     q["ownerUserName"] = "alice";

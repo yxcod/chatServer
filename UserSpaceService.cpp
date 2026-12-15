@@ -1,4 +1,5 @@
 #include "UserSpaceService.h"
+#include "GamePresence.h"
 
 #include <algorithm>
 #include <chrono>
@@ -62,11 +63,6 @@ std::uint64_t readUInt64(const Json::Value& value)
     return 0;
 }
 
-bool knownGame(const std::string& id)
-{
-    return id == "arena" || id == "mahjong" || id == "gomoku" || id == "xiangqi";
-}
-
 Json::Value recentGameIds(const std::string& owner, const std::string& viewer)
 {
     Json::Value games(Json::arrayValue);
@@ -80,7 +76,7 @@ Json::Value recentGameIds(const std::string& owner, const std::string& viewer)
             || !times.isObject()) return games;
         auto ids = times.getMemberNames();
         ids.erase(std::remove_if(ids.begin(), ids.end(), [&](const std::string& id) {
-            return !knownGame(id) || !times[id].isUInt64();
+            return !GamePresence::knownGame(id) || !times[id].isUInt64();
         }), ids.end());
         std::sort(ids.begin(), ids.end(), [&](const std::string& a, const std::string& b) {
             return times[a].asUInt64() > times[b].asUInt64();
@@ -150,7 +146,7 @@ Json::Value UserSpaceService::recordGame(const std::string& userName,
                                          const Json::Value& request) const
 {
     if (!request.isObject() || !request["gameId"].isString() ||
-        !knownGame(request["gameId"].asString()))
+        !GamePresence::knownGame(request["gameId"].asString()))
         return response(101, "Invalid game");
     if (!request["ownerUserName"].isString() ||
         request["ownerUserName"].asString() != userName)
