@@ -6,9 +6,10 @@
 namespace
 {
 // Avoid relying on the deployment-specific extendInfo capacity. Keep the
-// original call payload in the TEXT body, without changing the wire format
+// structured text payload in the TEXT body, without changing the wire format
 // or exposing the stored JSON in conversation previews.
 constexpr char callBodyMarker[] = R"({"vc":1})";
+constexpr char extensionBodyMarker[] = R"({"ex":1})";
 
 bool parseObject(const std::string& text, Json::Value& value)
 {
@@ -18,47 +19,60 @@ bool parseObject(const std::string& text, Json::Value& value)
     return Json::parseFromStream(reader, input, &value, &errors) && value.isObject();
 }
 
-void packPrivateCall(ChatRecord& record)
+void packPrivateBody(ChatRecord& record)
 {
     const auto& extra = record.getExtendInfo();
     if (record.getMsgType() != ChatRecord::MsgType::TEXT ||
-        extra.find("video_call") == std::string::npos) return;
+        extra.empty() || extra == "{}") return;
+    Json::Value metadata;
+    if (!parseObject(extra, metadata)) return;
 
-    Json::Value call;
-    if (!parseObject(extra, call) || call["kind"] != "video_call" ||
-        !call["outcome"].isString()) return;
-    // The authenticated envelope is authoritative for redial.
-    call["callerId"] = record.getSendUserId();
-    call["peerId"] = record.getReceiveId();
+    const bool call = metadata.get("kind", "") == "video_call" &&
+        metadata["outcome"].isString();
+    if (call)
+    {
+        // The authenticated envelope is authoritative for redial.
+        metadata["callerId"] = record.getSendUserId();
+        metadata["peerId"] = record.getReceiveId();
+    }
+    else if (!metadata.get("quote", Json::Value()).isObject() &&
+             metadata.get("kind", "") != "friend_verification")
+    {
+        return;
+    }
+
     Json::Value body;
     body["text"] = record.getMsgContent();
-    body["call"] = call;
+    body[call ? "call" : "extra"] = metadata;
     Json::StreamWriterBuilder writer;
     writer["indentation"] = "";
     record.setMsgContent(Json::writeString(writer, body));
-    record.setExtendInfo(std::string(callBodyMarker));
+    record.setExtendInfo(std::string(call ? callBodyMarker : extensionBodyMarker));
 }
 
 void writePrivateBody(const ChatRecord& record, Json::Value& item)
 {
     item["content"] = record.getMsgContent();
-    item["extendInfo"] = record.getExtendInfo();
+    const auto& extra = record.getExtendInfo();
+    item["extendInfo"] = extra;
     // MySQL JSON columns can normalize whitespace in the marker.
-    if (record.getExtendInfo() != callBodyMarker)
-    {
-        Json::Value marker;
-        const auto& extra = record.getExtendInfo();
-        if (extra.find("\"vc\"") == std::string::npos ||
-            !parseObject(extra, marker) || marker["vc"] != 1) return;
-    }
+    if (extra.empty() || extra == "{}") return;
+    Json::Value marker;
+    if (!parseObject(extra, marker)) return;
+    const bool call = marker["vc"] == 1;
+    if (!call && marker["ex"] != 1) return;
 
     Json::Value body;
-    if (!parseObject(record.getMsgContent(), body) || !body["text"].isString() ||
-        !body["call"].isObject() || body["call"]["kind"] != "video_call") return;
+    if (!parseObject(record.getMsgContent(), body) || !body["text"].isString()) return;
+    const auto& metadata = body[call ? "call" : "extra"];
+    if (!metadata.isObject()) return;
+    if (call && metadata["kind"] != "video_call") return;
+    if (!call && !metadata["quote"].isObject() &&
+        metadata["kind"] != "friend_verification") return;
     Json::StreamWriterBuilder writer;
     writer["indentation"] = "";
     item["content"] = body["text"];
-    item["extendInfo"] = Json::writeString(writer, body["call"]);
+    item["extendInfo"] = Json::writeString(writer, metadata);
 }
 
 int toClientMessageType(int serverType)
@@ -251,7 +265,7 @@ Json::Value ChatService::insertChatRecord(const Json::Value& chatRecord)
     conv.setUser1isVaild(1);
     conv.setUser2isValid(1);
 
-    packPrivateCall(rec);
+    packPrivateBody(rec);
     if (dao.insertChatRecordAndUpdateConversation(rec, conv))
     {
         result["code"] = 100;

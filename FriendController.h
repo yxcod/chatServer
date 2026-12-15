@@ -106,7 +106,17 @@ public:
 			return;
 		}
 		FriendRelationService friendService;
-		callback(HttpResponse::newHttpJsonResponse(friendService.deleteFriend(*json)));
+		auto result = friendService.deleteFriend(*json);
+		if (result["code"].asInt() == 100)
+		{
+			Json::Value event;
+			event["fromUserId"] = (*json)["fromUserName"];
+			event["toUserId"] = (*json)["toUserName"];
+			ChatWSServer::notifyFriendRequestUpdated(
+				{event["fromUserId"].asString(), event["toUserId"].asString()},
+				event, "deleted");
+		}
+		callback(HttpResponse::newHttpJsonResponse(result));
 
 	}
 	//更新好友备注
