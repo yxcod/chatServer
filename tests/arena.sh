@@ -28,6 +28,77 @@ void winRound(Match& m, int seat) {
 }
 
 int main(){
+    {
+        Match mirror(2,2,1);
+        run(mirror,countdown);
+        run(mirror,34,Skill,Skill);
+        auto pair=mirror.view()["fighters"];
+        assert(pair[0]["pose"]==Stunned && pair[1]["pose"]==Stunned);
+        assert(pair[0]["x"]==448 && pair[1]["x"]==552);
+    }
+    // The pull arrives after 16 travel ticks. A light hit preserves the stun
+    // and leaves just enough time for a doubled ground smash in either seat.
+    for (int seat : {0,1}) {
+        Match m(2,2,1);
+        auto use=[&](int n,int key){ run(m,n,seat?0:key,seat?key:0); };
+        run(m,countdown);
+        use(18,Skill);
+        assert(m.view()["fighters"][1-seat]["pose"]==Pulled);
+        run(m,16);
+        auto victim=m.view()["fighters"][1-seat];
+        assert(victim["pose"]==Stunned && victim["lock"]==60 && victim["age"]==0);
+        run(m,4);
+        use(24,Strike);
+        use(16,Alt);
+        victim=m.view()["fighters"][1-seat];
+        assert(victim["hp"]==295-64 && victim["damage"]==44);
+        run(m,16);
+        assert(m.view()["fighters"][1-seat]["resist"]==60);
+    }
+    for (int guard : {0,int(LegacyGuard)}) {
+        Match m(2,0,1);
+        run(m,countdown);
+        run(m,25,Right,Left);
+        run(m,1,Jump);run(m,13);
+        run(m,1,Alt);
+        const auto height=m.view()["fighters"][0]["y"];
+        run(m,24,0,guard);
+        const auto pair=m.view()["fighters"];
+        assert(pair[0]["pose"]==Volley && pair[0]["y"]==height);
+        assert(pair[1]["pose"]==Launched && pair[1]["hp"]==(guard?261:241));
+    }
+    // A delayed edge must regenerate the same hook travel and route on rollback.
+    {
+        Timeline a(2,1,17), b(2,1,17);
+        for (int i=0;i<countdown;++i) {a.step();b.step();}
+        assert(a.input(0,Skill,1,countdown));
+        for (int i=0;i<6;++i) {a.step();b.step();}
+        assert(b.input(0,Skill,1,countdown));
+        for (int i=0;i<49;++i) {
+            a.step();b.step();
+            assert(a.view()["crag"]==b.view()["crag"]);
+            assert(a.view()["fighters"]==b.view()["fighters"]);
+        }
+    }
+    // Lock the ruleset at room start, including compact broadcasts.
+    for (int enabled : {0,1}) {
+        const std::string room="crag"+std::to_string(enabled);
+        auto send=[&](const std::string& who,const std::string& op,int flag){
+            Json::Value q;
+            q["game"]="arena";q["roomId"]=room;q["requestId"]="hammer";q["op"]=op;
+            q["arenaHammers"]=flag;q["fighter"]=2;q["arenaStream"]=1;q["rollback"]=1;
+            return handleGameRoom(who,q,[&]{return room;});
+        };
+        send(room+"a","create",1);send(room+"b","join",enabled);
+        send(room+"a","ready",1);
+        auto start=send(room+"b","ready",enabled);
+        assert(start.startArena==room);
+        assert(start.reply["room"]["state"].isMember("crag")==bool(enabled));
+        std::this_thread::sleep_for(std::chrono::milliseconds(48));
+        const auto state=advanceArena(room).update["state"];
+        assert(state.isMember("fightersV1") && state.isMember("crag")==bool(enabled));
+        if(enabled)assert(state["crag"][1].size()==4 && state["strikes"].size()==7);
+    }
     // Frost branches consume one roll per string, regardless of seat.
     for (int seat : {0,1}) for (int seed : {1,8192,12345}) {
         const int route=seed==1?1:seed==8192?2:3;
@@ -348,8 +419,8 @@ int main(){
         else assert(after[0]["buffLeft"].asInt()>0);
         assert(after[0]["rage"]==0 && after[0]["pose"]!=Finisher);
         run(battle,1,Alt);
-        assert(battle.view()["fighters"][0]["pose"]==Burst);
-        run(battle,30);
+        assert(battle.view()["fighters"][0]["pose"]==(id==2 ? Orbit : Burst));
+        run(battle,id==2 ? 120 : 30);
         run(battle,1,Low|Skill);
         assert(battle.view()["fighters"][0]["pose"]==Secret);
         auto p=battle.view()["fighters"][0];

@@ -11,7 +11,7 @@
 
 namespace {
 using Clock = std::chrono::steady_clock;
-struct Seat { std::string user; bool ready = false; bool supportsUndo = false; int fighter = 0; bool arenaStream = false; bool rollback = false; };
+struct Seat { std::string user; bool ready = false; bool supportsUndo = false; int fighter = 0; bool arenaStream = false; bool rollback = false; bool hammers = false; };
 
 struct Rules {
     int seats;
@@ -80,7 +80,8 @@ struct Room {
     void startFight(GameRoomResult& result) {
         for (auto& seat : players) seat.ready = true;
         pickDeadline = {};
-        match = std::make_unique<arena::Timeline>(players[0].fighter, players[1].fighter);
+        match = std::make_unique<arena::Timeline>(players[0].fighter, players[1].fighter,
+                                                  0, players[0].hammers && players[1].hammers);
         state = match->view(rollback());
         state["allowUndo"] = players[0].supportsUndo && players[1].supportsUndo;
         phase = "playing";
@@ -179,12 +180,16 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& q,
     auto& r = it->second;
     const auto& rules = catalog.at(r.game);
     auto member = std::find_if(r.players.begin(),r.players.end(),[&](const Seat& p){return p.user == user;});
+    if (r.game == "arena" && r.phase == "waiting" && member != r.players.end() &&
+        (op == "create" || op == "join" || op == "sync" || op == "fighter" || op == "ready"))
+        member->hammers = q["arenaHammers"] == 1;
     if (op == "summary") { reply["room"] = r.snapshot(""); return result; }
     if (op == "join" && member == r.players.end()) {
         if (!r.active()) return fail("ended");
         if (static_cast<int>(r.players.size()) >= rules.seats) return fail("full");
         r.players.push_back({user});
         if (r.game == "arena") {
+            r.players.back().hammers = q["arenaHammers"] == 1;
             r.players.back().fighter = (r.players.front().fighter + 1) % arena::fighterCount;
             r.pickDeadline = Clock::now() + std::chrono::seconds(60);
             result.pickDeadline = r.pickDeadline;
@@ -476,6 +481,7 @@ Json::Value streamState(const Json::Value& state) {
         out[key] = state[key];
     if (state.isMember("replay")) out["replay"] = state["replay"];
     if (state.isMember("strikes")) out["strikes"] = state["strikes"];
+    if (state.isMember("crag")) out["crag"] = state["crag"];
     if (state.isMember("ice")) out["ice"] = state["ice"];
     for (const auto& fighter : state["fighters"]) {
         Json::Value values(Json::arrayValue);
