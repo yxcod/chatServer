@@ -215,14 +215,18 @@ Json::Value GroupService::getGroupConversations(const Json::Value& userInfo)
 {
 	std::string userId = userInfo["userName"].asString();
 	Json::Value response;
-	response["code"] = 101;
 	GroupConversationDao groupConversationDao;
-	auto conversations = groupConversationDao.getConversationsByUser(userId);
-	if (conversations.size() == 0)
+	std::vector<GroupConversationModel> conversations;
+	try
 	{
-		return response;
-
+		conversations = groupConversationDao.getConversationsByUser(userId);
 	}
+	catch (const std::exception&)
+	{
+		response["code"] = 500;
+		return response;
+	}
+	// No group conversations is a successful empty result, including for new users.
 	Json::Value msgArray(Json::arrayValue);
 	for (const auto& convs : conversations)
 	{

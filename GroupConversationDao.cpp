@@ -182,6 +182,7 @@ std::vector<GroupConversationModel> GroupConversationDao::getConversationsByUser
     catch (const std::exception& e)
     {
         Logger::GetInstance().error(e.what());
+        throw;
     }
     return result;
 }
