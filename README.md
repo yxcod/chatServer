@@ -52,6 +52,10 @@ crash, first provide the crash `.log` and the latest `chat-server` runtime log.
 If the text stack is incomplete, also provide the matching `.dmp`, `.pdb`, and
 the Git commit ID.
 
+## 多人合作游戏
+
+新项目沿用[多人合作游戏联网架构决策](docs/multiplayer-host.zh-CN.md)，由玩家手机承担实时战斗计算，按需中转。
+
 ## Game history
 
 Run [sql/game_history.sql](sql/game_history.sql) on the application's MySQL
