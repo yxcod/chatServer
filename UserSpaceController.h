@@ -16,6 +16,8 @@ public:
     METHOD_LIST_BEGIN
         ADD_METHOD_TO(UserSpaceController::detail,
                       "/api/space/detail", drogon::Post);
+        ADD_METHOD_TO(UserSpaceController::recordGame,
+                      "/api/space/played", drogon::Post);
         ADD_METHOD_TO(UserSpaceController::updateCover,
                       "/api/space/updateCover", drogon::Post);
         ADD_METHOD_TO(UserSpaceController::addMessage,
@@ -28,6 +30,12 @@ public:
                 std::function<void(const drogon::HttpResponsePtr&)>&& callback)
     {
         handle(request, std::move(callback), &UserSpaceService::detail);
+    }
+
+    void recordGame(const drogon::HttpRequestPtr& request,
+                    std::function<void(const drogon::HttpResponsePtr&)>&& callback)
+    {
+        handle(request, std::move(callback), &UserSpaceService::recordGame);
     }
 
     void updateCover(const drogon::HttpRequestPtr& request,

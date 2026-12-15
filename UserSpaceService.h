@@ -9,6 +9,8 @@ class UserSpaceService
 public:
     Json::Value detail(const std::string& userName,
                        const Json::Value& request) const;
+    Json::Value recordGame(const std::string& userName,
+                           const Json::Value& request) const;
     Json::Value updateCover(const std::string& userName,
                             const Json::Value& request) const;
     Json::Value addMessage(const std::string& userName,

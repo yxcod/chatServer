@@ -11,6 +11,10 @@ class UserSpaceDao
 {
 public:
     UserSpaceModel getSpace(const std::string& ownerUserName) const;
+    UserSpaceModel getRecentGames(const std::string& ownerUserName,
+                                  const std::string& viewer) const;
+    void recordGame(const std::string& ownerUserName, const std::string& game,
+                    std::uint64_t now) const;
     UserSpaceModel updateCover(const std::string& ownerUserName,
                                const std::string& coverImageUrl,
                                std::uint64_t now) const;

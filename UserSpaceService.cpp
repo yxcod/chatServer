@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdint>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 #include <utility>
 
@@ -61,6 +62,39 @@ std::uint64_t readUInt64(const Json::Value& value)
     return 0;
 }
 
+bool knownGame(const std::string& id)
+{
+    return id == "arena" || id == "mahjong" || id == "gomoku" || id == "xiangqi";
+}
+
+Json::Value recentGameIds(const std::string& owner, const std::string& viewer)
+{
+    Json::Value games(Json::arrayValue);
+    try
+    {
+        const auto space = UserSpaceDao().getRecentGames(owner, viewer);
+        if (space.getRecentGames().empty()) return games;
+        std::istringstream input(space.getRecentGames());
+        Json::Value times;
+        if (!Json::parseFromStream(Json::CharReaderBuilder(), input, &times, nullptr)
+            || !times.isObject()) return games;
+        auto ids = times.getMemberNames();
+        ids.erase(std::remove_if(ids.begin(), ids.end(), [&](const std::string& id) {
+            return !knownGame(id) || !times[id].isUInt64();
+        }), ids.end());
+        std::sort(ids.begin(), ids.end(), [&](const std::string& a, const std::string& b) {
+            return times[a].asUInt64() > times[b].asUInt64();
+        });
+        for (const auto& id : ids) games.append(id);
+    }
+    catch (const std::exception& error)
+    {
+        // A pending migration must not prevent the existing cover from loading.
+        std::cerr << "Load recent games failed: " << error.what() << '\n';
+    }
+    return games;
+}
+
 Json::Value messageToJson(const SpaceGuestbookMessageModel& message)
 {
     Json::Value value(Json::objectValue);
@@ -89,21 +123,47 @@ Json::Value UserSpaceService::detail(const std::string& userName,
             UserBlockDao().isBlockedEitherDirection(userName, owner))
             return response(403, "Access denied by blacklist");
         const auto space = UserSpaceDao().getSpace(owner);
-        const auto messages = UserSpaceDao().listMessages(owner, limit);
-        Json::Value messageItems(Json::arrayValue);
-        for (const auto& message : messages)
-            messageItems.append(messageToJson(message));
         Json::Value data(Json::objectValue);
         data["ownerUserName"] = owner;
         data["isOwner"] = owner == userName;
         data["coverImageUrl"] = space.getCoverImageUrl();
-        data["messages"] = std::move(messageItems);
+        if (request["profileOnly"].isBool() && request["profileOnly"].asBool())
+        {
+            data["recentGames"] = recentGameIds(owner, userName);
+        }
+        else
+        {
+            data["messages"] = Json::arrayValue;
+            for (const auto& message : UserSpaceDao().listMessages(owner, limit))
+                data["messages"].append(messageToJson(message));
+        }
         return successWithData(std::move(data));
     }
     catch (const std::exception& error)
     {
         std::cerr << "Load user space failed: " << error.what() << '\n';
         return response(102, "Failed to load user space");
+    }
+}
+
+Json::Value UserSpaceService::recordGame(const std::string& userName,
+                                         const Json::Value& request) const
+{
+    if (!request.isObject() || !request["gameId"].isString() ||
+        !knownGame(request["gameId"].asString()))
+        return response(101, "Invalid game");
+    if (!request["ownerUserName"].isString() ||
+        request["ownerUserName"].asString() != userName)
+        return response(403, "Invalid owner");
+    try
+    {
+        UserSpaceDao().recordGame(userName, request["gameId"].asString(), currentTimeMillis());
+        return successWithData(Json::Value(Json::objectValue));
+    }
+    catch (const std::exception& error)
+    {
+        std::cerr << "Record recent game failed: " << error.what() << '\n';
+        return response(102, "Failed to record recent game");
     }
 }
 

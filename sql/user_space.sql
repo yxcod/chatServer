@@ -4,6 +4,7 @@ CREATE TABLE IF NOT EXISTS `userSpace` (
   `coverImageUrl` VARCHAR(2048) NOT NULL DEFAULT '',
   `createdAt` BIGINT UNSIGNED NOT NULL,
   `updatedAt` BIGINT UNSIGNED NOT NULL,
+  `recentGames` JSON NULL,
   PRIMARY KEY (`ownerUserName`)
 ) ENGINE=InnoDB
   DEFAULT CHARSET=utf8mb4

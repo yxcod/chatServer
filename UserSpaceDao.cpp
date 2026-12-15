@@ -8,6 +8,7 @@
 #include <jdbc/cppconn/statement.h>
 
 #include "DatabaseConnectionPool.h"
+#include "FriendRelationDao.h"
 
 namespace
 {
@@ -73,6 +74,47 @@ UserSpaceModel UserSpaceDao::getSpace(const std::string& ownerUserName) const
     space.setCreatedAt(result->getUInt64("createdAt"));
     space.setUpdatedAt(result->getUInt64("updatedAt"));
     return space;
+}
+
+UserSpaceModel UserSpaceDao::getRecentGames(const std::string& ownerUserName,
+                                            const std::string& viewer) const
+{
+    UserSpaceModel space;
+    space.setOwnerUserName(ownerUserName);
+    if (viewer != ownerUserName &&
+        !FriendRelationDao().hasAcceptedRelation(viewer, ownerUserName))
+        return space;
+
+    auto pooled = DatabaseConnectionPool::instance().acquire();
+    std::unique_ptr<sql::PreparedStatement> statement(
+        pooled->prepareStatement(
+            "SELECT recentGames FROM userSpace WHERE ownerUserName = ? LIMIT 1"));
+    statement->setString(1, ownerUserName);
+    std::unique_ptr<sql::ResultSet> result(statement->executeQuery());
+    if (result->next() && !result->isNull("recentGames"))
+        space.setRecentGames(result->getString("recentGames").asStdString());
+    return space;
+}
+
+void UserSpaceDao::recordGame(const std::string& ownerUserName,
+                              const std::string& game, std::uint64_t now) const
+{
+    // Update one key atomically, independently of concurrent cover changes.
+    auto pooled = DatabaseConnectionPool::instance().acquire();
+    std::unique_ptr<sql::PreparedStatement> statement(
+        pooled->prepareStatement(
+            "INSERT INTO userSpace (ownerUserName, createdAt, updatedAt, recentGames) "
+            "VALUES (?, ?, ?, JSON_OBJECT(?, CAST(? AS UNSIGNED))) "
+            "ON DUPLICATE KEY UPDATE recentGames = JSON_SET("
+            "COALESCE(recentGames, JSON_OBJECT()), ?, CAST(? AS UNSIGNED))"));
+    statement->setString(1, ownerUserName);
+    statement->setUInt64(2, now);
+    statement->setUInt64(3, now);
+    statement->setString(4, game);
+    statement->setUInt64(5, now);
+    statement->setString(6, "$." + game);
+    statement->setUInt64(7, now);
+    statement->executeUpdate();
 }
 
 UserSpaceModel UserSpaceDao::updateCover(const std::string& ownerUserName,
