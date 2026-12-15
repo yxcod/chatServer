@@ -268,7 +268,7 @@ void scheduleArena(const std::string& id,
     using Clock = std::chrono::steady_clock;
     const double delay = due == Clock::time_point{} ? 1.0 / arena::rate :
         std::chrono::duration<double>(due - Clock::now()).count();
-    app().getLoop()->runAfter(std::max(0.001, delay), [id]() {
+    app().getLoop()->runAfter((std::max)(0.001, delay), [id]() {
         const auto frame = advanceArena(id);
         if (frame.arenaActive) scheduleArena(id,frame.nextArenaTick);
         if (!frame.recipients.empty()) sendToUsers(frame.recipients, frame.update);
@@ -279,7 +279,7 @@ void scheduleArenaPick(const std::string& id, std::chrono::steady_clock::time_po
 {
     using Clock = std::chrono::steady_clock;
     const auto delay = std::chrono::duration<double>(deadline - Clock::now()).count();
-    app().getLoop()->runAfter(std::max(0.001, delay), [id, deadline]() {
+    app().getLoop()->runAfter((std::max)(0.001, delay), [id, deadline]() {
         const auto result = finishArenaPick(id, deadline, Clock::now());
         if (result.pickDeadline != Clock::time_point{}) scheduleArenaPick(id, deadline);
         if (!result.startArena.empty()) scheduleArena(result.startArena);
