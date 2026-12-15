@@ -11,7 +11,12 @@
 
 namespace {
 using Clock = std::chrono::steady_clock;
-struct Seat { std::string user; bool ready = false; bool supportsUndo = false; int fighter = 0; bool arenaStream = false; bool rollback = false; bool hammers = false; };
+struct Seat { std::string user; bool ready = false; bool supportsUndo = false; int fighter = 0; bool arenaStream = false; bool rollback = false; arena::HammerKit hammers = arena::HammerKit::Off; };
+
+arena::HammerKit hammerKit(const Json::Value& q) {
+    if (q["arenaHammers"] != 1) return arena::HammerKit::Off;
+    return q["arenaHammerRange"] == 1 ? arena::HammerKit::Aligned : arena::HammerKit::Original;
+}
 
 struct Rules {
     int seats;
@@ -81,7 +86,7 @@ struct Room {
         for (auto& seat : players) seat.ready = true;
         pickDeadline = {};
         match = std::make_unique<arena::Timeline>(players[0].fighter, players[1].fighter,
-                                                  0, players[0].hammers && players[1].hammers);
+                                                  0, std::min(players[0].hammers, players[1].hammers));
         state = match->view(rollback());
         state["allowUndo"] = players[0].supportsUndo && players[1].supportsUndo;
         phase = "playing";
@@ -182,14 +187,14 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& q,
     auto member = std::find_if(r.players.begin(),r.players.end(),[&](const Seat& p){return p.user == user;});
     if (r.game == "arena" && r.phase == "waiting" && member != r.players.end() &&
         (op == "create" || op == "join" || op == "sync" || op == "fighter" || op == "ready"))
-        member->hammers = q["arenaHammers"] == 1;
+        member->hammers = hammerKit(q);
     if (op == "summary") { reply["room"] = r.snapshot(""); return result; }
     if (op == "join" && member == r.players.end()) {
         if (!r.active()) return fail("ended");
         if (static_cast<int>(r.players.size()) >= rules.seats) return fail("full");
         r.players.push_back({user});
         if (r.game == "arena") {
-            r.players.back().hammers = q["arenaHammers"] == 1;
+            r.players.back().hammers = hammerKit(q);
             r.players.back().fighter = (r.players.front().fighter + 1) % arena::fighterCount;
             r.pickDeadline = Clock::now() + std::chrono::seconds(60);
             result.pickDeadline = r.pickDeadline;

@@ -11,6 +11,11 @@ constexpr int rate = 60, countdown = 2 * rate, endTick = countdown + 90 * rate;
 constexpr int pressureLimit = 4, pressureWindow = rate * 3 / 4, fatigueTicks = rate / 2;
 constexpr int intermission = 90, fighterCount = 7, keyMask = (Ultimate << 1) - 1;
 
+// Lock the highest common ruleset before the first rollback frame.
+enum class HammerKit { Off, Original, Aligned };
+constexpr int hammerCenter = 153, hammerRadius = 25, bodyRadius = 32;
+constexpr int hammerReach = hammerCenter + hammerRadius + bodyRadius;
+constexpr int hammerVariantReach = 122 + hammerRadius + bodyRadius;
 struct Fighter {
     int id = 0, x = 0, y = 0, vy = 0, dir = 1, hp = 0;
     int pose = Idle, age = 0, cool = 0, orb = -1, orbDir = 1;
@@ -27,13 +32,14 @@ struct Fighter {
     int mark = 0, chill = 0, storm = 0, zone = 0, iced = 0;
     // Crag casts latch the form at startup. Destination belongs to the pulled fighter.
     int destination = 0, charged = 0, reflect = -1;
-    bool cragKit = false, connected = false, blocked = false;
+    int cragReach = 0; // zero selects the original unarmed fighter
+    bool connected = false, blocked = false;
 };
 
 class Match {
     friend class Timeline;
 public:
-    Match(int first, int second, std::uint32_t seed = 0, bool hammers = true);
+    Match(int first, int second, std::uint32_t seed = 0, HammerKit hammers = HammerKit::Aligned);
     void input(int seat, int keys, int sequence = 0);
     void step();
     Json::Value view() const;
@@ -45,7 +51,7 @@ private:
     // tick never resets: the room clock and old-frame rejection use this counter.
     int tick = 0, winner = -2, roundTick = 0, roundWinner = -2, draws = 0;
     int nextRound = 0;
-    bool hammersEnabled;
+    HammerKit hammerKit;
     std::uint32_t strikeSeed;
     void resetRound(int first, int second);
     void move(Fighter& f, int facing);
@@ -61,7 +67,7 @@ namespace arena {
 class Timeline {
 public:
     static constexpr int window = 8;
-    Timeline(int a, int b, std::uint32_t seed = 0, bool hammers = true);
+    Timeline(int a, int b, std::uint32_t seed = 0, HammerKit hammers = HammerKit::Aligned);
     bool input(int seat, int keys, int sequence, int at);
     // Fast copies cannot skip an unconfirmed press or release. A gap is
     // repaired by the reliable stream, which also carries every input.

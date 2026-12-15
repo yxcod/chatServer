@@ -22,7 +22,7 @@ void openString(Fighter& f, std::uint32_t& x) {
     x ^= x << 13;
     x ^= x >> 17;
     x ^= x << 5;
-    if (f.cragKit) {
+    if (f.cragReach) {
         f.chain = 1;
         f.route = 1 + x % 3;
     } else if (f.id == 1) {
@@ -50,7 +50,7 @@ static_assert(sizeof(heroes)/sizeof(Hero) == fighterCount, "Missing fighter");
 const Hero& fighterSpec(const Fighter& f) {
     static constexpr Hero oldCrag{295,4,12,24,{{Wave,18,160,-12,300}, {Dash,16,11,34,360},
                                                {Wave,15,242,0}, {Armor,0,360,0}}};
-    return f.id == 2 && !f.cragKit ? oldCrag : heroes[f.id];
+    return f.id == 2 && !f.cragReach ? oldCrag : heroes[f.id];
 }
 int slot(int pose) {
     switch (pose) {
@@ -70,7 +70,7 @@ void pose(Fighter& f, int value) {
 }
 int clampX(int x) { return std::clamp(x, 48, 952); }
 int duration(const Fighter& f) {
-    if (f.cragKit) {
+    if (f.cragReach) {
         if (f.pose == Special || f.pose == Secret) return 37;
         if (f.pose == Burst) return 34;
         if (f.pose == Finisher) return 14;
@@ -128,7 +128,7 @@ Hit hammerContact(Fighter& f, const Fighter& o, int dx, int dy) {
         return {moves[1].damage*(o.pose == Stunned ? 2 : 1), 0, false, Burst};
     }
     const int start = f.chain == 4 ? 8 : 5;
-    if (f.pose == Punch && n>=start && n<=start+4 && dx<=145 && std::abs(dy)<125) {
+    if (f.pose == Punch && n>=start && n<=start+4 && dx<=f.cragReach && std::abs(dy)<125) {
         f.connected = true;
         const int control = f.chain != 4 ? 0 : f.route == 1 ? 26 : f.route == 2 ? -15 : 32;
         return {(f.chain == 4 ? 22 : heroes[2].punch)*(f.buff == Rage ? 2 : 1), control, true, Punch, 0, f.chain, f.route, true};
@@ -139,7 +139,7 @@ Hit contact(Fighter& f, const Fighter& other) {
     const int dx = (other.x - f.x) * f.dir;
     const int dy = other.y - f.y;
     const auto& hero = fighterSpec(f);
-    if (f.cragKit && (f.pose == Punch || f.pose == Special || f.pose == Secret ||
+    if (f.cragReach && (f.pose == Punch || f.pose == Special || f.pose == Secret ||
                       f.pose == Burst || f.pose == Volley || f.pose == Orbit))
         return hammerContact(f, other, dx, dy);
     if (f.pose == Eclipse && f.age == eclipseHit && other.pose == Sealed)
@@ -185,13 +185,14 @@ Hit contact(Fighter& f, const Fighter& other) {
             }
             damage = hero.punch;
         }
-        if (f.pose == Kick && f.age >= 2 && f.age <= 16 && dx <= 125 && dy >= -145 && dy <= 70)
+        const auto reach = [&](int base) { return f.cragReach == hammerReach ? hammerVariantReach : base; };
+        if (f.pose == Kick && f.age >= 2 && f.age <= 16 && dx <= reach(125) && dy >= -145 && dy <= 70)
             damage = 14;
-        if (f.pose == Rising && f.age >= 4 && f.age <= 13 && dx <= 105 && dy <= 150) {
+        if (f.pose == Rising && f.age >= 4 && f.age <= 13 && dx <= reach(105) && dy <= 150) {
             damage = 16;
             control = -11;
         }
-        if (f.pose == Sweep && f.age >= 5 && f.age <= 12 && dx <= 139 && other.y < 28)
+        if (f.pose == Sweep && f.age >= 5 && f.age <= 12 && dx <= reach(139) && other.y < 28)
             damage = 13;
     }
     if (damage) f.connected = true;
@@ -392,8 +393,8 @@ void ignite(Fighter& f, Fighter& target, int facing) {
 }
 }
 
-Match::Match(int first, int second, std::uint32_t seed, bool hammers)
-    : hammersEnabled(hammers), strikeSeed(seed ? seed : (std::random_device{}() | 1u)) {
+Match::Match(int first, int second, std::uint32_t seed, HammerKit hammers)
+    : hammerKit(hammers), strikeSeed(seed ? seed : (std::random_device{}() | 1u)) {
     resetRound(first, second);
 }
 
@@ -406,7 +407,8 @@ void Match::resetRound(int first, int second) {
     fighters[1].dir = -1;
     for (auto& f : fighters) {
         f.hp = heroes[f.id].hp;
-        f.cragKit = hammersEnabled && f.id == 2;
+        if (f.id == 2 && hammerKit != HammerKit::Off)
+            f.cragReach = hammerKit == HammerKit::Aligned ? hammerReach : 145;
     }
     roundTick = nextRound = 0;
     roundWinner = -2;
@@ -499,7 +501,7 @@ void Match::move(Fighter& f, int facing) {
             const int button = action == 1 ? 1 : 0;
             int& cool = button == 1 ? f.altCool : f.cool;
             const bool wheel = !f.id && action == 1 && (keys & wheelBuffer);
-            if (f.cragKit && action == 1 && !f.altCool) {
+            if (f.cragReach && action == 1 && !f.altCool) {
                 pose(f, f.buff == Rage ? Orbit : air ? Volley : Burst);
                 if (f.pose == Volley) { f.y = std::max(16, f.y); f.vy = 0; }
                 f.altCool = hero.moves[1].cooldown;
@@ -507,11 +509,11 @@ void Match::move(Fighter& f, int facing) {
                 if (wheel) pose(f, Wheel);
                 else if (!f.id && action == 0 && (keys & Up)) pose(f, Dragon);
                 else pose(f, action == 2 ? Secret : action == 1 ? Burst : Special);
-                if (f.cragKit) f.charged = f.buff == Rage;
+                if (f.cragReach) f.charged = f.buff == Rage;
                 cool = hero.moves[button].cooldown;
             } else if (keys & Strike) {
                 pose(f, air ? Kick : (keys & Up) ? Rising : (keys & Low) ? Sweep : Punch);
-                if ((f.id <= 1 || f.cragKit) && f.pose == Punch) {
+                if ((f.id <= 1 || f.cragReach) && f.pose == Punch) {
                     if (tick <= f.linkUntil) f.chain += f.chain > 0 ? 1 : -1;
                     else openString(f, strikeSeed);
                     f.linkUntil = 0;
@@ -648,10 +650,11 @@ Json::Value Match::view() const {
             out["ice"].append(std::move(row));
         }
     }
-    if (fighters[0].cragKit || fighters[1].cragKit) {
+    if (fighters[0].cragReach || fighters[1].cragReach) {
         for (const auto& f : fighters) {
             Json::Value row(Json::arrayValue);
             for (int v : {f.route, f.destination, f.charged, f.reflect}) row.append(v);
+            if (hammerKit == HammerKit::Aligned) row.append(f.cragReach);
             out["crag"].append(std::move(row));
         }
     }
@@ -708,7 +711,7 @@ Json::Value Match::view() const {
 }
 
 namespace arena {
-Timeline::Timeline(int a, int b, std::uint32_t seed, bool hammers) : current(a,b,seed,hammers) {
+Timeline::Timeline(int a, int b, std::uint32_t seed, HammerKit hammers) : current(a,b,seed,hammers) {
     history.push_back({current,{}});
 }
 

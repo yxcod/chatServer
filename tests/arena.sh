@@ -80,24 +80,55 @@ int main(){
             assert(a.view()["fighters"]==b.view()["fighters"]);
         }
     }
+    // Move the opponent to the outer edge, then one step outside it.
+    for (int seat : {0,1}) for (int extra : {0,1}) {
+        Match m(seat?0:2,seat?2:0,17);
+        run(m,countdown);
+        run(m,52,seat?Right:0,seat?0:Left);
+        run(m,extra,seat?Left:0,seat?0:Right);
+        const auto pair=m.view()["fighters"];
+        assert(pair[1]["x"].asInt()-pair[0]["x"].asInt()==210+extra);
+        run(m,10,seat?0:Strike,seat?Strike:0);
+        assert(m.view()["fighters"][1-seat]["hp"]==(extra?265:253));
+    }
+    {
+        Match m(2,0,17,HammerKit::Original);
+        run(m,countdown);
+        run(m,58,0,Left); // 180, out of range under the previous rules
+        run(m,10,Strike);
+        assert(m.view()["fighters"][1]["hp"]==265);
+    }
+    for (int key : {Jump|Strike,Up|Strike,Low|Strike}) for (int extra : {0,1}) {
+        Match m(2,0,17);
+        run(m,countdown);
+        run(m,59,0,Left);
+        // The jump moves another eight units before its first active tick.
+        run(m,4+extra+((key & Jump)?8:0),0,Right);
+        run(m,1,key);
+        run(m,(key & Jump)?2:6);
+        const int damage=key & Jump ? 14 : key & Up ? 16 : 13;
+        assert(m.view()["fighters"][1]["hp"]==265-(extra?0:damage));
+    }
     // Lock the ruleset at room start, including compact broadcasts.
-    for (int enabled : {0,1}) {
+    for (int enabled : {0,1,2}) {
         const std::string room="crag"+std::to_string(enabled);
         auto send=[&](const std::string& who,const std::string& op,int flag){
             Json::Value q;
             q["game"]="arena";q["roomId"]=room;q["requestId"]="hammer";q["op"]=op;
-            q["arenaHammers"]=flag;q["fighter"]=2;q["arenaStream"]=1;q["rollback"]=1;
+            if(flag==2)q["arenaHammerRange"]=1;
+            q["arenaHammers"]=flag?1:0;q["fighter"]=2;q["arenaStream"]=1;q["rollback"]=1;
             return handleGameRoom(who,q,[&]{return room;});
         };
-        send(room+"a","create",1);send(room+"b","join",enabled);
-        send(room+"a","ready",1);
+        send(room+"a","create",2);send(room+"b","join",enabled);
+        send(room+"a","ready",2);
         auto start=send(room+"b","ready",enabled);
         assert(start.startArena==room);
         assert(start.reply["room"]["state"].isMember("crag")==bool(enabled));
         std::this_thread::sleep_for(std::chrono::milliseconds(48));
         const auto state=advanceArena(room).update["state"];
         assert(state.isMember("fightersV1") && state.isMember("crag")==bool(enabled));
-        if(enabled)assert(state["crag"][1].size()==4 && state["strikes"].size()==7);
+        if(enabled)assert(state["crag"][1].size()==(enabled==2?5u:4u) && state["strikes"].size()==7);
+        if(enabled==2)assert(state["crag"][1][4]==210);
     }
     // Frost branches consume one roll per string, regardless of seat.
     for (int seat : {0,1}) for (int seed : {1,8192,12345}) {
