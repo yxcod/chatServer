@@ -476,6 +476,7 @@ Json::Value streamState(const Json::Value& state) {
         out[key] = state[key];
     if (state.isMember("replay")) out["replay"] = state["replay"];
     if (state.isMember("strikes")) out["strikes"] = state["strikes"];
+    if (state.isMember("ice")) out["ice"] = state["ice"];
     for (const auto& fighter : state["fighters"]) {
         Json::Value values(Json::arrayValue);
         for (const auto key : fields) values.append(fighter[key]);

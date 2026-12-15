@@ -6,7 +6,7 @@
 namespace arena {
 enum Key { Left=1, Right=2, LegacyGuard=4, Jump=8, Strike=16, Skill=32, Up=64, Low=128, Alt=256, Ultimate=512 };
 enum Pose { Idle, Walk, Block, Air, Punch, Kick, Special, Hurt, Down, Rising, Sweep, Burst, Secret, Finisher, Launched, Stunned, Tired,
-            Dragon, Wheel, Trapped, Eclipse, Sealed, Lifted, Reeling, Knocked };
+            Dragon, Wheel, Trapped, Eclipse, Sealed, Lifted, Reeling, Knocked, Frozen, Rooted, IceLift };
 constexpr int rate = 60, countdown = 2 * rate, endTick = countdown + 90 * rate;
 constexpr int pressureLimit = 4, pressureWindow = rate * 3 / 4, fatigueTicks = rate / 2;
 constexpr int intermission = 90, fighterCount = 7, keyMask = (Ultimate << 1) - 1;
@@ -20,8 +20,11 @@ struct Fighter {
     int buff = 0, buffLeft = 0, lock = 0, resist = 0;
     int pressure = 0, pressureUntil = 0, fatigue = 0;
     int reversal = 0; // Signed expiry tick. Sign is the required forward direction.
-    // Positive steps belong to the straight combo, negative to the slam.
+    // Blaze uses signed steps for the two strings. Frost keeps a separate route.
     int chain = 0, linkUntil = 0, blow = 0;
+    // Only frost matches transmit these fields (in Match::view order).
+    int route = 0, orbY = 0, orbVy = 0, bounces = 0, touched = 0, returning = 0;
+    int mark = 0, chill = 0, storm = 0, zone = 0, iced = 0;
     bool connected = false, blocked = false;
 };
 

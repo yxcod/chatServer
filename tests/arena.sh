@@ -28,6 +28,66 @@ void winRound(Match& m, int seat) {
 }
 
 int main(){
+    // Frost branches consume one roll per string, regardless of seat.
+    for (int seat : {0,1}) for (int seed : {1,8192,12345}) {
+        const int route=seed==1?1:seed==8192?2:3;
+        Match m(1,1,seed);
+        run(m,countdown);
+        run(m,38,Right,Left);
+        run(m,55,seat?0:Strike,seat?Strike:0);
+        auto v=m.view();
+        assert(v["ice"][seat][0]==route && v["strikes"][1+seat*3]==4);
+        assert(v["fighters"][1-seat]["hp"]==235);
+        assert(v["fighters"][1-seat]["pose"]==(route==1?Reeling:route==2?Knocked:Rooted));
+    }
+    {
+        Match m(1,0,1);
+        run(m,countdown);
+        run(m,1,Skill);
+        run(m,45);
+        auto out=m.view();
+        assert(out["fighters"][1]["hp"]==247 && out["ice"][1][6]==0);
+        for(int i=0;i<65 && !m.view()["ice"][1][6].asInt();++i)run(m,1);
+        assert(m.view()["ice"][1][6]==90 && m.view()["fighters"][1]["hp"]==247);
+        run(m,90,0,Left);
+        auto v=m.view();
+        assert(v["ice"][1][6]==0 && v["fighters"][1]["x"]==645 && v["fighters"][0]["orb"]==-1);
+    }
+    {
+        Match m(1,0,1);
+        run(m,countdown);
+        run(m,1,Low|Skill);
+        run(m,128,Skill);
+        auto v=m.view();
+        assert(v["fighters"][1]["hp"]==249 && v["ice"][1][6]==0);
+        assert(v["fighters"][0]["cool"]==52 && v["fighters"][0]["orb"]==-1);
+        assert(v["ice"][0][3]==5);
+    }
+    for(bool marked : {false,true}) {
+        Match m(1,0,1);
+        run(m,countdown);
+        for(int i=0;i<250 && m.view()["fighters"][0]["rage"]!=100;++i) {
+            const auto pair=m.view()["fighters"];
+            run(m,1,pair[1]["x"].asInt()-pair[0]["x"].asInt()>95?Right:Strike);
+        }
+        run(m,40);
+        assert(m.view()["fighters"][0]["canUlt"].asBool());
+        if(marked) {
+            run(m,1,Skill);
+            for(int i=0;i<110 && !m.view()["ice"][1][6].asInt();++i)run(m,1);
+            assert(m.view()["ice"][1][6]==90);
+        }
+        const int hp=m.view()["fighters"][1]["hp"].asInt();
+        run(m,1,Ultimate);
+        run(m,9);
+        auto start=m.view();
+        assert(start["ice"][0][8]==120 && start["ice"][1][7]==1);
+        assert(start["fighters"][1]["pose"]==(marked?Frozen:Idle));
+        run(m,120);
+        auto end=m.view();
+        assert(end["fighters"][1]["hp"]==hp-40 && end["fighters"][1]["pose"]==Idle);
+        assert(end["ice"][1][7]==0 && end["ice"][0][8]==0);
+    }
     for (int seed : {1,12345}) for (int seat : {0,1}) {
         Match chain(0,0,seed);
         const int sign=seed==1?1:-1;
@@ -435,6 +495,7 @@ int main(){
     assert(stream["readyUs"]>mixed["readyUs"] && stream["simUs"].isInt() && stream["lockUs"].isInt());
     auto pair=stream["state"]["fightersV1"];
     if(pair[0][0]==0 || pair[1][0]==0)assert(stream["state"]["strikes"].size()==7);
+    if(pair[0][0]==1 || pair[1][0]==1)assert(stream["state"]["ice"][0].size()==11);
     assert(pair.size()==2 && !stream["state"].isMember("fighters"));
     assert(pair[1].size()==32 && pair[1][25]==12 && pair[1][26]==Left);
     auto snapshot=handleGameRoom("a",hello,[]{return "unused";}).reply["room"]["state"];

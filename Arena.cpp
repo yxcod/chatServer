@@ -6,20 +6,28 @@
 namespace arena {
 namespace {
 // Keep the order and integer tick values in sync with the offline simulation.
-enum Kind { Dash=1, Bolt, Wave, Armor, Haste, Fury, Regen };
+enum Kind { Dash=1, Bolt, Wave, Armor, Haste, Fury, Regen, Storm };
 constexpr int reversalTicks = 16, wheelBuffer = 1024, wheelSpeed = 13;
 constexpr int trapTicks = 90, eclipseHit = 38, eclipseDuration = 54;
-bool bound(int p) { return p == Trapped || p == Sealed; }
-bool controlled(int p) { return bound(p) || p == Lifted || p == Launched || p == Stunned || p == Reeling || p == Knocked; }
+bool bound(int p) { return p == Trapped || p == Sealed || p == Frozen || p == Rooted; }
+bool controlled(int p) { return bound(p) || p == Lifted || p == Launched || p == Stunned || p == Reeling || p == Knocked || p == IceLift; }
+constexpr int frostDamage[] = {0,8,9,10,18};
+constexpr std::array<int,5> rebounds = {12,9,7,5,3};
+constexpr int stormTicks = 120, stormInterval = 15;
 constexpr int comboDamage[] = {0,9,10,12,20};
 constexpr int linkWindow = rate / 2;
 // Copy the PRNG state with the match. Rollback must replay the original
 // branch even when a late block changes where a sequence starts.
-int opener(std::uint32_t& x) {
+void openString(Fighter& f, std::uint32_t& x) {
     x ^= x << 13;
     x ^= x >> 17;
     x ^= x << 5;
-    return x < 3006477107u ? 1 : -1; // 70% of the 32-bit range.
+    if (f.id == 1) {
+        f.chain = 1;
+        f.route = x < 0x80000000u ? 1 : x < 0xc0000000u ? 2 : 3;
+    } else {
+        f.chain = x < 3006477107u ? 1 : -1;
+    }
 }
 // Power: speed for dash/bolt, radius for wave, ticks for buffs.
 // Control: positive = stun ticks, negative = launch velocity.
@@ -27,7 +35,7 @@ struct Move { int kind, damage, power, control, cooldown = 0; };
 struct Hero { int hp, speed, punch, tempo; Move moves[4]; };
 constexpr Hero heroes[] = {
     {265, 5, 11, 16, {{Dash,22,15,0,180}, {Wave,18,170,30,270}, {Bolt,18,12,0}, {Dash,53,26,-13,0}}}, // blaze
-    {280, 5, 9, 16, {{Bolt,18,11,0,180}, {Wave,16,182,-10,240}, {Dash,16,12,38}, {Bolt,32,17,96,0}}}, // frost
+    {280, 5, 9, 16, {{Bolt,18,16,0,180}, {Wave,16,182,20,240}, {Bolt,8,7,0}, {Storm,5,162,0}}}, // frost
     {295, 4, 12, 24, {{Wave,18,160,-12,300}, {Dash,16,11,34,360}, {Wave,15,242,0}, {Armor,0,360,0,0}}}, // crag
     {260, 7, 10, 12, {{Dash,22,19,0,132}, {Bolt,18,16,0,195}, {Wave,23,165,-11}, {Haste,0,420,0,0}}}, // jade
     {250, 6, 12, 17, {{Dash,21,17,24,186}, {Bolt,19,18,0,252}, {Wave,23,195,-12}, {Fury,0,390,0,0}}}, // volt
@@ -63,6 +71,7 @@ int duration(const Fighter& f) {
         case Eclipse: return eclipseDuration;
         case Lifted: case Trapped: case Sealed: return f.lock;
         case Hurt: return std::abs(f.blow)==3 ? 12 : 8;
+        case Frozen: case Rooted: case IceLift:
         case Reeling: case Knocked: return f.lock;
         case Launched: case Stunned: return f.lock;
         case Rising: return 26;
@@ -78,7 +87,7 @@ bool canUlt(const Fighter& f, bool trapped = false) {
 int boost(const Fighter& f, int damage) {
     return f.buff == Fury ? damage * 3 / 2 : damage;
 }
-struct Hit { int damage = 0, control = 0; bool normal = false; int effect = Idle, height = 0, blow = 0; };
+struct Hit { int damage = 0, control = 0; bool normal = false; int effect = Idle, height = 0, blow = 0, route = 0; };
 Hit contact(Fighter& f, const Fighter& other) {
     const int dx = (other.x - f.x) * f.dir;
     const int dy = other.y - f.y;
@@ -86,7 +95,7 @@ Hit contact(Fighter& f, const Fighter& other) {
     if (f.pose == Eclipse && f.age == eclipseHit && other.pose == Sealed)
         return {80, 0, false, Eclipse};
     // A projectile can land while the caster is punching. Preserve its source.
-    if (f.orb >= 0 && std::abs(f.orb - other.x) < 42 && other.y < 80) {
+    if (f.id != 1 && f.orb >= 0 && std::abs(f.orb - other.x) < 42 && other.y < 80) {
         f.orb = -1;
         if (f.id == 0 && f.orbSlot == 1) return {10, trapTicks, false, Wheel};
         return {f.orbDamage, hero.moves[f.orbSlot].control};
@@ -105,9 +114,19 @@ Hit contact(Fighter& f, const Fighter& other) {
             damage = skill.damage;
         if (skill.kind == Wave && std::abs(dx) <= skill.power && other.y < 125)
             damage = skill.damage;
+        if (damage && f.id == 1 && index == 1) {
+            f.connected = true;
+            return {damage, skill.control, false, Burst};
+        }
         control = skill.control;
     } else if (dx >= 0) {
         const int start = std::abs(f.chain)==4 ? 6 : 3;
+        if (f.id == 1 && f.pose == Punch && f.chain && f.age >= start && f.age <= start+4 &&
+            dx <= (f.route == 3 ? 155 : 130) && std::abs(dy) < (f.route == 2 ? 145 : 85)) {
+            f.connected = true;
+            const int lock = f.chain == 4 ? (f.route == 2 ? 32 : 24) : 0;
+            return {frostDamage[f.chain], lock, true, Punch, 0, f.chain, f.route};
+        }
         if (f.pose == Punch && f.age >= start && f.age <= start+4 && dx <= 108 && std::abs(dy) < 80) {
             if (f.chain && other.pose != Block) {
                 f.connected = true;
@@ -131,26 +150,35 @@ Hit contact(Fighter& f, const Fighter& other) {
 void takeHit(Fighter& f, Hit hit, int away, int tick) {
     if (!hit.damage || !f.hp) return;
     f.hit = tick;
-    f.blow = hit.blow;
     f.blocked = f.pose == Block;
+    f.blow = f.blocked ? 0 : hit.blow;
     const int damage = f.buff == Armor ? (hit.damage + 1) / 2 : hit.damage;
     f.damage = f.blocked ? std::max(1, (damage * 15 + 50) / 100) : damage;
     if (f.buff != Armor && !bound(f.pose) && (f.blocked || (hit.effect != Wheel && hit.effect != Dragon)))
-        f.x = clampX(f.x + away * (f.blocked ? 4 : hit.blow ? 10 : 20));
+        f.x = clampX(f.x + away * (f.blocked ? 4 : hit.route == 3 && hit.blow == 3 ? -32 : hit.blow ? 10 : 20));
     f.hp = std::max(0, f.hp - f.damage);
     if (!f.hp) { pose(f, Down); return; }
     if (f.blocked) return;
     f.chain = f.linkUntil = 0;
     f.pressure = 0;
     // Follow-up hits still hurt, but cannot reset a stun or chain hard control.
-    if (f.buff == Armor || f.pose == Finisher || f.pose == Eclipse || controlled(f.pose)) return;
+    const bool pursuit = hit.route == 2 && f.pose == IceLift && hit.blow >= 3;
+    if (f.buff == Armor || f.pose == Finisher || f.pose == Eclipse || (controlled(f.pose) && !pursuit)) return;
+    if (hit.route == 2 && (hit.blow == 2 || hit.blow == 3) && !f.resist) {
+        f.vy = hit.blow == 2 ? 10 : 5;
+        f.lock = 23;
+        pose(f, IceLift);
+        f.age = 0;
+        return;
+    }
     if (hit.control && !f.resist) {
         f.rage = std::max(0, f.rage - 15);
-        if (hit.effect == Punch) {
+        if (hit.effect == Punch || hit.effect == Burst) {
             f.dir = -away;
             f.lock = hit.control;
-            if (hit.blow < 0) f.y = f.vy = 0;
-            pose(f, hit.blow > 0 ? Reeling : Knocked);
+            const bool slam = hit.blow < 0 || hit.route == 2;
+            if (slam || hit.route == 3) f.y = f.vy = 0;
+            pose(f, hit.route == 3 ? Rooted : slam ? Knocked : Reeling);
         } else if (hit.effect == Wheel) {
             f.y = f.vy = 0;
             f.lock = trapTicks;
@@ -192,6 +220,77 @@ void pressureOnBlock(Fighter& attacker, const Fighter& target, int tick) {
     // Exhaustion starts now. Let the blocking contact frame and recovery play.
     if (attacker.pose == Punch && std::abs(attacker.chain) == 4 && attacker.connected) return;
     if (!controlled(attacker.pose)) pose(attacker, Tired);
+}
+// An integer accumulator over five ticks gives exactly 20% travel even for
+// slow heroes and retreat. Knockback and projectile speed are unaffected.
+int travel(const Fighter& f, int speed, int tick) {
+    if (!f.mark && !f.chill) return speed;
+    return speed * (tick%5+1) / 5 - speed * (tick%5) / 5;
+}
+void flyPearl(Fighter& f) {
+    if (f.returning) {
+        const int speed = f.orbSlot == 2 ? 34 : 16;
+        if (std::abs(f.orb-f.x) <= speed) { f.orb = -1; return; }
+        f.orbDir = f.orb < f.x ? 1 : -1;
+        f.orb += speed * f.orbDir;
+        if (f.orbSlot == 2) f.orbY = std::min(78, f.orbY+12);
+        return;
+    }
+    f.orb += heroes[1].moves[f.orbSlot].power * f.orbDir;
+    if (f.orbSlot == 2) {
+        f.orbY += f.orbVy--;
+        if (f.orbY <= 14) {
+            f.orbY = 14;
+            f.touched = 0;
+            if (f.bounces == static_cast<int>(rebounds.size())) f.returning = 1;
+            else f.orbVy = rebounds[f.bounces++];
+        }
+    }
+    if (f.orb <= 0 || f.orb >= 1000) {
+        f.orb = std::clamp(f.orb, 0, 1000);
+        f.returning = 1;
+        f.touched = 0;
+    }
+}
+// Persistent damage must not repeatedly interrupt inputs or trigger fatigue.
+void iceDamage(Fighter& o, int damage, int tick) {
+    o.blocked = o.pose == Block;
+    if (o.buff == Armor) damage = (damage+1)/2;
+    if (o.blocked) damage = std::max(1, (damage*15+50)/100);
+    o.damage = damage;
+    o.blow = 0;
+    o.hit = tick;
+    o.hp = std::max(0, o.hp-damage);
+    if (!o.hp) pose(o, Down);
+}
+void iceContacts(Fighter& f, Fighter& o, int tick) {
+    if (f.id != 1 || !o.hp) return;
+    const bool exposed = o.pose != Block && o.buff != Armor;
+    if (f.orb >= 0 && !f.touched && std::abs(f.orb-o.x) <= 44 &&
+        f.orbY >= o.y-12 && f.orbY <= o.y+116) {
+        f.touched = 1;
+        if (!f.returning) {
+            iceDamage(o, f.orbDamage, tick);
+            if (!f.orbSlot) pressureOnBlock(f, o, tick);
+        } else if (f.orbSlot == 0 && exposed) o.mark = 90;
+    }
+    if (f.pose == Finisher && f.age == 9) {
+        f.storm = stormTicks;
+        f.zone = o.x;
+        f.iced = 0;
+    }
+    const auto& rain = heroes[1].moves[3];
+    if (!f.storm || !o.hp || std::abs(o.x-f.zone) > rain.power) return;
+    if (f.storm % stormInterval == 0) iceDamage(o, rain.damage, tick);
+    if (!o.hp || !exposed) return;
+    o.chill = 1;
+    if (o.mark && !f.iced && !o.resist && !controlled(o.pose) && o.pose != Finisher && o.pose != Eclipse) {
+        f.iced = 1;
+        o.mark = o.y = o.vy = o.chain = o.linkUntil = 0;
+        o.lock = 72;
+        o.resist = o.lock + rate;
+        pose(o, Frozen);
+    }
 }
 void burn(Fighter& f, int tick) {
     if (f.pose != Trapped || !f.age || f.age % 15) return;
@@ -272,7 +371,9 @@ void Match::move(Fighter& f, int facing) {
     if (tick - f.lastInput > 24) f.held = 0;
     int keys = (f.held & ~Ultimate) | f.pressed;
     f.pressed = 0;
-    if (f.orb >= 0) {
+    if (f.storm) --f.storm;
+    if (f.id == 1 && f.orb >= 0) flyPearl(f);
+    else if (f.orb >= 0) {
         const int speed = !f.id && f.orbSlot == 1 ? wheelSpeed : hero.moves[f.orbSlot].power;
         f.orb += speed * f.orbDir;
         if (f.orb < 0 || f.orb > 1000) f.orb = -1;
@@ -287,7 +388,7 @@ void Match::move(Fighter& f, int facing) {
         f.buffered = f.rage = 0;
         pose(f, Finisher);
         const auto& ult = hero.moves[3];
-        if (ult.kind >= Armor) {
+        if (ult.kind >= Armor && ult.kind <= Regen) {
             f.buff = ult.kind;
             f.buffLeft = ult.power;
         }
@@ -300,12 +401,12 @@ void Match::move(Fighter& f, int facing) {
         // Old clients send bit 4. Treat it as a retreat, too.
         if (!f.y && (keys == back || keys == LegacyGuard)) {
             pose(f, Block);
-            f.x -= facing * std::max(1, hero.speed / 3);
+            f.x -= facing * travel(f, std::max(1, hero.speed / 3), tick);
         } else {
             if (!f.y && (keys & Jump)) f.vy = 16;
             const bool air = f.y || f.vy;
             const int dx = ((keys & Right) != 0) - ((keys & Left) != 0);
-            f.x += dx * (hero.speed + (f.buff == Haste ? 3 : 0));
+            f.x += dx * travel(f, hero.speed + (f.buff == Haste ? 3 : 0), tick);
             const int action = (keys & Skill) ? ((keys & Low) ? 2 : 0) : (keys & Alt) ? 1 : -1;
             // Direction selects the move. Its button owns the timer and duration.
             const int button = action == 1 ? 1 : 0;
@@ -318,9 +419,9 @@ void Match::move(Fighter& f, int facing) {
                 cool = hero.moves[button].cooldown;
             } else if (keys & Strike) {
                 pose(f, air ? Kick : (keys & Up) ? Rising : (keys & Low) ? Sweep : Punch);
-                if (!f.id && f.pose == Punch) {
+                if (f.id <= 1 && f.pose == Punch) {
                     if (tick <= f.linkUntil) f.chain += f.chain > 0 ? 1 : -1;
-                    else f.chain = opener(strikeSeed);
+                    else openString(f, strikeSeed);
                     f.linkUntil = 0;
                 }
             } else pose(f, air ? Air : dx ? Walk : Idle);
@@ -350,8 +451,15 @@ void Match::move(Fighter& f, int facing) {
             f.orbDir = f.dir;
             f.orb = f.x + 50 * f.dir;
             f.orbDamage = boost(f, skill.damage);
+            if (f.id == 1) {
+                f.orbY = f.orbSlot ? 68 : 78;
+                f.orbVy = f.orbSlot ? -7 : 0;
+                f.bounces = f.touched = f.returning = 0;
+            }
         }
     }
+    if (f.mark) --f.mark;
+    if (f.chill) --f.chill;
     if (f.chain && f.pose != Punch && (f.pose > Walk || tick > f.linkUntil))
         f.chain = f.linkUntil = 0;
     f.x = clampX(f.x);
@@ -387,6 +495,8 @@ void Match::step() {
         else { a.x = mid - facing*32; b.x = mid + facing*32; }
     }
     // Resolve both contacts before applying either hit, allowing a double KO.
+    iceContacts(a,b,tick);
+    iceContacts(b,a,tick);
     const Hit hits[] = {contact(b,a), contact(a,b)};
     // Award both gains before either loss to keep simultaneous hits symmetric.
     for (int i=0; i<2; ++i) {
@@ -402,8 +512,8 @@ void Match::step() {
     takeHit(a, hits[0], -facing, tick);
     takeHit(b, hits[1], facing, tick);
     if (a.hp && b.hp && roundTick < endTick) {
-        pressureOnBlock(a, b, tick);
-        pressureOnBlock(b, a, tick);
+        if (a.id != 1 || hits[1].damage) pressureOnBlock(a, b, tick);
+        if (b.id != 1 || hits[0].damage) pressureOnBlock(b, a, tick);
         return;
     }
     const int balance = a.hp * heroes[b.id].hp - b.hp * heroes[a.id].hp;
@@ -426,7 +536,15 @@ Json::Value Match::view() const {
     out["roundWinner"] = roundWinner;
     out["round"] = 1 + score[0] + score[1] - (roundWinner >= 0 ? 1 : 0);
     for (int points : score) out["score"].append(points);
-    if (!fighters[0].id || !fighters[1].id) {
+    if (fighters[0].id == 1 || fighters[1].id == 1) {
+        for (const auto& f : fighters) {
+            Json::Value row(Json::arrayValue);
+            for (int v : {f.route,f.orbY,f.orbVy,f.bounces,f.touched,f.returning,
+                          f.mark,f.chill,f.storm,f.zone,f.iced}) row.append(v);
+            out["ice"].append(std::move(row));
+        }
+    }
+    if (fighters[0].id <= 1 || fighters[1].id <= 1) {
         auto& strikes = out["strikes"];
         strikes.append(strikeSeed);
         for (const auto& f : fighters) {
