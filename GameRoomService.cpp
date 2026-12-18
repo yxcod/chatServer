@@ -11,7 +11,7 @@
 
 namespace {
 using Clock = std::chrono::steady_clock;
-struct Seat { std::string user; bool ready = false; bool supportsUndo = false; int fighter = 0; bool arenaStream = false; bool rollback = false; arena::HammerKit hammers = arena::HammerKit::Off; };
+struct Seat { std::string user; bool ready = false; bool supportsUndo = false; int fighter = 0; bool arenaStream = false; bool rollback = false; arena::HammerKit hammers = arena::HammerKit::Off; bool jade = false; bool music = false; bool volt = false; bool monk = false; bool shen = false; bool ling = false; bool qian = false; };
 
 arena::HammerKit hammerKit(const Json::Value& q) {
     if (q["arenaHammers"] != 1) return arena::HammerKit::Off;
@@ -86,7 +86,10 @@ struct Room {
         for (auto& seat : players) seat.ready = true;
         pickDeadline = {};
         match = std::make_unique<arena::Timeline>(players[0].fighter, players[1].fighter,
-                                                  0, std::min(players[0].hammers, players[1].hammers));
+                                                  0, (std::min)(players[0].hammers, players[1].hammers),
+                                                  players[0].jade && players[1].jade,
+                                                  players[0].volt && players[1].volt,
+                                                  players[0].monk && players[1].monk);
         state = match->view(rollback());
         state["allowUndo"] = players[0].supportsUndo && players[1].supportsUndo;
         phase = "playing";
@@ -96,6 +99,18 @@ struct Room {
     Clock::time_point turnStart;
     Json::Int64 elapsed() const {
         return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-turnStart).count();
+    }
+    bool qianEnabled() const {
+        return players.size()==2 && players[0].qian && players[1].qian;
+    }
+    bool lingEnabled() const {
+        return players.size()==2 && players[0].ling && players[1].ling;
+    }
+    bool shenEnabled() const {
+        return players.size()==2 && players[0].shen && players[1].shen;
+    }
+    bool musicEnabled() const {
+        return players.size() == 2 && players[0].music && players[1].music;
     }
     bool active() const { return phase == "waiting" || phase == "playing"; }
     Json::Value snapshot(const std::string& viewer) const {
@@ -114,6 +129,10 @@ struct Room {
                 out["pickRemainingMs"] = static_cast<int>(std::max<std::chrono::milliseconds>(
                     left, std::chrono::milliseconds::zero()).count());
             }
+            if (game == "arena" && qianEnabled()) out["arenaQian"]=1;
+            if (game == "arena" && lingEnabled()) out["arenaLing"]=1;
+            if (game == "arena" && shenEnabled()) out["arenaShen"]=2;
+            if (game == "arena" && musicEnabled()) out["arenaMusic"] = 2;
             out["players"] = Json::arrayValue;
             for (const auto& seat : players) {
                 Json::Value p;
@@ -186,8 +205,24 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& q,
     const auto& rules = catalog.at(r.game);
     auto member = std::find_if(r.players.begin(),r.players.end(),[&](const Seat& p){return p.user == user;});
     if (r.game == "arena" && r.phase == "waiting" && member != r.players.end() &&
-        (op == "create" || op == "join" || op == "sync" || op == "fighter" || op == "ready"))
+        (op == "create" || op == "join" || op == "sync" || op == "fighter" || op == "ready")) {
         member->hammers = hammerKit(q);
+        if (q["arenaMusic"] != 2 && std::any_of(r.players.begin(), r.players.end(),
+            [](const Seat& p){ return p.fighter == 7; })) return fail("update_client");
+        if(q["arenaShen"] != 2 && std::any_of(r.players.begin(),r.players.end(),
+            [](const Seat& p){ return p.fighter==8; })) return fail("update_client");
+        if(q["arenaLing"] != 1 && std::any_of(r.players.begin(),r.players.end(),
+            [](const Seat& p){ return p.fighter==9; })) return fail("update_client");
+        if(q["arenaQian"] != 1 && std::any_of(r.players.begin(),r.players.end(),
+            [](const Seat& p){ return p.fighter==10; })) return fail("update_client");
+        member->qian=q["arenaQian"]==1;
+        member->ling=q["arenaLing"]==1;
+        member->shen=q["arenaShen"]==2;
+        member->music = q["arenaMusic"] == 2;
+        member->jade = q["arenaJade"] == 3;
+        member->volt = q["arenaVolt"] == 2;
+        member->monk = q["arenaMonk"] == 1;
+    }
     if (op == "summary") { reply["room"] = r.snapshot(""); return result; }
     if (op == "join" && member == r.players.end()) {
         if (!r.active()) return fail("ended");
@@ -195,7 +230,19 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& q,
         r.players.push_back({user});
         if (r.game == "arena") {
             r.players.back().hammers = hammerKit(q);
-            r.players.back().fighter = (r.players.front().fighter + 1) % arena::fighterCount;
+            r.players.back().jade = q["arenaJade"] == 3;
+            r.players.back().volt = q["arenaVolt"] == 2;
+            r.players.back().monk = q["arenaMonk"] == 1;
+            r.players.back().qian=q["arenaQian"]==1;
+            r.players.back().ling=q["arenaLing"]==1;
+            r.players.back().shen=q["arenaShen"]==2;
+            r.players.back().music = q["arenaMusic"] == 2;
+            // Skip retired IDs even when the selection deadline auto-locks.
+            const int limit = !r.musicEnabled() ? 7 : !r.shenEnabled() ? 8 :
+                !r.lingEnabled() ? 9 : !r.qianEnabled() ? 10 : arena::fighterCount;
+            int next = r.players.front().fighter;
+            do { next = (next + 1) % limit; } while (!arena::selectable(next));
+            r.players.back().fighter = next;
             r.pickDeadline = Clock::now() + std::chrono::seconds(60);
             result.pickDeadline = r.pickDeadline;
         }
@@ -215,8 +262,9 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& q,
         changed = true;
     } else if (op == "fighter") {
         if (r.game != "arena" || r.phase != "waiting" || member->ready) return fail("phase");
-        if (!q["fighter"].isInt() || q["fighter"].asInt() < 0 || q["fighter"].asInt() >= arena::fighterCount)
+        if (!q["fighter"].isInt() || !arena::selectable(q["fighter"].asInt()))
             return fail("invalid");
+        if ((q["fighter"] == 10 && !r.qianEnabled()) || (q["fighter"] == 9 && !r.lingEnabled()) || (q["fighter"] == 8 && !r.shenEnabled()) || (q["fighter"] == 7 && !r.musicEnabled())) return fail("update_client");
         changed = member->fighter != q["fighter"].asInt();
         member->fighter = q["fighter"].asInt();
     } else if (op == "boardSize") {
@@ -235,8 +283,8 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& q,
         if (!member->ready) {
             // Lock the final tap atomically even if a previous preview is still in flight.
             if (r.game == "arena" && q.isMember("fighter")) {
-                if (!q["fighter"].isInt() || q["fighter"].asInt() < 0 ||
-                    q["fighter"].asInt() >= arena::fighterCount) return fail("invalid");
+                if (!q["fighter"].isInt() || !arena::selectable(q["fighter"].asInt())) return fail("invalid");
+                if ((q["fighter"] == 10 && !r.qianEnabled()) || (q["fighter"] == 9 && !r.lingEnabled()) || (q["fighter"] == 8 && !r.shenEnabled()) || (q["fighter"] == 7 && !r.musicEnabled())) return fail("update_client");
                 member->fighter = q["fighter"].asInt();
             }
             member->ready = true;
@@ -345,7 +393,14 @@ GameRoomResult handleGameRoom(const std::string& user, const Json::Value& q,
             r.state.removeMember("undo");
             r.phase = "closed";
         }
-        if (r.phase == "waiting") r.players.erase(member);
+        if (r.phase == "waiting") {
+            r.players.erase(member);
+            // A replacement peer may not understand Mengli.
+            if (r.game == "arena" && r.players.front().fighter >= 7) {
+                r.players.front().fighter = 0;
+                r.players.front().ready = false;
+            }
+        }
         changed = true;
     } else if (op != "create" && op != "join" && op != "sync") {
         return fail("invalid");
@@ -485,7 +540,15 @@ Json::Value streamState(const Json::Value& state) {
     for (const auto key : {"tick","round","roundTick","roundWinner","winnerSeat","score"})
         out[key] = state[key];
     if (state.isMember("replay")) out["replay"] = state["replay"];
+    if (state.isMember("impact")) out["impact"] = state["impact"];
     if (state.isMember("strikes")) out["strikes"] = state["strikes"];
+    if (state.isMember("monk")) out["monk"] = state["monk"];
+    if (state.isMember("volt")) out["volt"] = state["volt"];
+    if (state.isMember("qian")) out["qian"] = state["qian"];
+    if (state.isMember("ling")) out["ling"] = state["ling"];
+    if (state.isMember("shen")) out["shen"] = state["shen"];
+    if (state.isMember("music")) out["music"] = state["music"];
+    if (state.isMember("jade")) out["jade"] = state["jade"];
     if (state.isMember("crag")) out["crag"] = state["crag"];
     if (state.isMember("ice")) out["ice"] = state["ice"];
     for (const auto& fighter : state["fighters"]) {

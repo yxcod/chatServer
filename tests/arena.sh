@@ -28,6 +28,393 @@ void winRound(Match& m, int seat) {
 }
 
 int main(){
+    // One isolated jab, then a fresh four-hit chain earns exactly 100 rage.
+    // The fourth hit can be cancelled into a capture even after a launcher.
+    for (int id : {9,10}) for (int seat : {0,1}) for (int modifier : {0,int(Up),int(Low)}) {
+        Match m(seat ? 0 : id, seat ? id : 0, 581);
+        auto press = [&](int frames,int key) { run(m,frames,seat?0:key,seat?key:0); };
+        run(m,countdown);
+        press(id==9?63:75,seat?Left:Right);
+        press(5,Strike);
+        run(m,40);
+        press(id==9?52:59,Strike|modifier);
+        run(m,10);
+        auto frame=m.view()["fighters"];
+        assert(frame[seat]["rage"]==100 && frame[seat]["canUlt"].asBool());
+        const int hp=frame[1-seat]["hp"].asInt();
+        press(1,Ultimate);
+        frame=m.view()["fighters"];
+        assert(frame[seat]["rage"]==0 && frame[seat]["pose"]==(id==9?Petals:Theatre));
+        assert(frame[1-seat]["pose"]==(id==9?Suspended:Ensnared));
+        run(m,145);
+        frame=m.view()["fighters"];
+        assert(frame[1-seat]["hp"]==hp-(id==9?90:80));
+        assert(frame[seat]["y"]==0 && frame[1-seat]["y"]==0);
+    }
+    // Ling: play both seats from the normal spawn, without seeding cooldowns or rage.
+    for (int seat : {0,1}) {
+        Match m(seat?0:9,seat?9:0,581);
+        const int forward=seat?Left:Right;
+        auto press=[&](int n,int k){run(m,n,seat?0:k,seat?k:0);};
+        run(m,countdown);
+        press(23,forward);
+        press(14,Skill);
+        auto v=m.view();
+        assert(v["ling"][1-seat][0]==88 && v["fighters"][seat]["cool"]==407);
+        assert(v["fighters"][seat]["secretCool"]==407);
+        run(m,16);
+        v=m.view();
+        assert(v["ling"][1-seat][0]==72 && v["fighters"][1-seat]["x"]==v["ling"][1-seat][1]);
+        run(m,3);
+        press(47,Alt);
+        v=m.view();
+        assert(v["ling"][seat][6]==7 && v["ling"][seat][3]==4);
+        assert(v["fighters"][1-seat]["hp"]==215 && v["ling"][1-seat][0]==0);
+        press(25,forward);press(72,Strike);run(m,35);
+        press(10,forward);press(30,Strike);run(m,21);
+        v=m.view();
+        assert(v["fighters"][seat]["rage"]==100 && v["fighters"][1-seat]["hp"]==143);
+        press(15,Ultimate);
+        v=m.view();
+        assert(v["fighters"][seat]["pose"]==Petals && v["fighters"][1-seat]["pose"]==Suspended);
+        assert(v["ling"][seat][3]==0 && v["ling"][seat][5]==1);
+        run(m,131);
+        v=m.view();
+        assert(v["fighters"][1-seat]["hp"]==53 && v["fighters"][1-seat]["pose"]==Knocked);
+        assert(v["fighters"][seat]["y"]==0 && v["fighters"][1-seat]["y"]==0);
+    }
+    for (int seat : {0,1}) {
+        Match m(seat?0:8,seat?8:0,581);
+        run(m,countdown);
+        auto press=[&](int n,int k){run(m,n,seat?0:k,seat?k:0);};
+        auto check=[&](int wine,int drink,int lean){
+            auto state=m.view();
+            auto p=state["fighters"][seat];
+            assert(state["shen"][seat][1]==wine && p["altCool"]==drink && p["secretCool"]==lean);
+        };
+        press(1,Alt);run(m,149);check(1,1,0);
+        press(1,Alt);run(m,32);check(1,118,0);
+        run(m,1);check(2,900,0);
+        press(1,Low|Alt);check(2,899,150);
+        assert(m.view()["fighters"][seat]["pose"]==Lean);
+        run(m,148);press(1,Low|Alt);check(2,750,1);
+        run(m,1);press(1,Low|Alt);check(2,748,150);
+        run(m,747);check(0,1,0);
+        press(1,Alt);check(0,150,0);
+    }
+    for (int seat : {0,1}) {
+        for (bool blockFirst : {false,true}) {
+            Match m(seat?0:8,seat?8:0,581);
+            run(m,countdown);
+            auto press=[&](int n,int key,int other=0){run(m,n,seat?other:key,seat?key:other);};
+            press(1,Alt);press(36,0);
+            press(1,Skill);press(6,0);
+            auto state=m.view();
+            assert(state["fighters"][seat]["pose"]==Special);
+            assert(state["shen"][seat].size()==35);
+            press(35,0,blockFirst?(seat?Left:Right):0);
+            press(60,0);
+            state=m.view();
+            assert(state["shen"][seat].size()==11);
+            assert(state["shen"][seat][9]==(blockFirst?14:15));
+            assert(state["fighters"][1-seat]["hp"]==(blockFirst?243:225));
+            assert(state["fighters"][1-seat]["damage"]==(blockFirst?7:19));
+        }
+        Match sober(seat?0:8,seat?8:0,581);
+        run(sober,countdown);
+        run(sober,1,seat?0:Skill,seat?Skill:0);
+        assert(sober.view()["fighters"][seat]["pose"]==Ghost);
+    }
+    // Earn rage through five hits, retreat to the opening distance, drink twice.
+    for (int seat : {0,1}) {
+        Match m(seat?0:8,seat?8:0,581);
+        run(m,countdown);
+        auto press=[&](int n,int k){run(m,n,seat?0:k,seat?k:0);};
+        const int forward=seat?Left:Right;
+        press(62,forward);press(61,Strike);run(m,47);
+        press(14,forward);press(7,Strike);run(m,22);
+        press(180,seat?Right:Left);
+        auto f=m.view()["fighters"];
+        assert(f[seat]["rage"]==100 && f[1]["x"].asInt()-f[0]["x"].asInt()==470);
+        press(1,Alt);run(m,150);press(1,Alt);run(m,36);
+        assert(m.view()["shen"][seat][1]==2);
+        press(1,Low);
+        m.input(seat,Low|Ultimate);
+        run(m,1); // release both controls before the next step
+        assert(m.view()["fighters"][seat]["pose"]==Moon);
+        run(m,19);
+        assert(m.view()["fighters"][seat]["pose"]==Split);
+        run(m,60);
+        assert(m.view()["fighters"][1-seat]["hp"].asInt()==f[1-seat]["hp"].asInt()-73);
+    }
+    for (int seat : {0,1}) {
+        Match m(seat?0:8,seat?8:0,581);
+        run(m,countdown);
+        auto press=[&](int n,int k){run(m,n,seat?0:k,seat?k:0);};
+        press(34,Alt);
+        assert(m.view()["shen"][seat][1]==1);
+        press(120,0);press(34,Alt);
+        assert(m.view()["shen"][seat][1]==2 && m.view()["shen"][seat][2]==300);
+        run(m,37,Right,Left);
+        press(17,Strike); press(1,Strike|(seat?Right:Left));press(45,Strike);
+        auto state=m.view();
+        assert(state["shen"][seat][0]==3 && state["fighters"][1-seat]["hp"]==208);
+        assert(state["fighters"][0]["x"].asInt()>state["fighters"][1]["x"].asInt());
+    }
+    for (int seat : {0,1}) {
+        for (int route : {1,2,3}) {
+            Match m(seat?0:5,seat?5:0,333);
+            run(m,countdown);
+            run(m,48,Right,Left);
+            auto press = [&](int n,int k){run(m,n,seat?0:k,seat?k:0);};
+            press(55,Strike);
+            press(2,0);
+            press(route==3?37:1,route==2?Strike|(seat?Right:Left):Strike);
+            press(10,0);
+            const auto s=m.view();
+            assert(s["monk"][seat][1]==(route==3?4:route));
+            assert(s["fighters"][seat]["maxHp"]==290);
+            assert(s["fighters"][1-seat]["hp"]==265-(route==1?60:route==2?52:69));
+        }
+    }
+    {
+        Match m(5,0,12);
+        run(m,countdown);
+        run(m,48,Right,Left);
+        run(m,4,Left,Strike);
+        auto s=m.view();
+        assert(s["monk"][0][2]==1 && s["monk"][0][6]==30 && s["fighters"][0]["hp"]==290);
+        run(m,1,Strike);
+        run(m,4);
+        s=m.view();
+        assert(s["fighters"][0]["pose"]==Karma && s["fighters"][1]["pose"]==Stunned);
+        assert(s["fighters"][1]["damage"]==20);
+    }
+    {
+        Match m(5,1,12,HammerKit::Aligned,true,true,false);
+        run(m,countdown);
+        run(m,1,Skill);
+        auto s=m.view();
+        assert(!s.isMember("monk") && s["fighters"][0]["maxHp"]==275);
+        assert(s["fighters"][0]["pose"]==Special && s["fighters"][0]["cool"]==195);
+    }
+    for (int seat : {0,1}) {
+        Match m(seat?0:4,seat?4:0,33);
+        run(m,countdown);
+        run(m,44,Right,Left);
+        auto press = [&](int n,int key){run(m,n,seat?0:key,seat?key:0);};
+        press(38,Strike);
+        press(14,0);
+        press(1,Skill|(seat?Right:Left));
+        const auto row = m.view()["volt"][seat];
+        assert(row[2]==0 && row[14]==90);
+        press(8,0);
+        press(1,Alt);
+        assert(m.view()["fighters"][seat]["pose"]==Burst);
+        press(80,0);
+        assert(m.view()["volt"][seat][13]==row[13] && m.view()["volt"][seat][14]==1);
+        press(1,0);
+        assert(m.view()["volt"][seat][14]==0);
+    }
+    for (int seat : {0,1}) for (int route : {1,2,3}) {
+        Match m(seat?0:4,seat?4:0,33);
+        run(m,countdown);
+        run(m,44,Right,Left);
+        auto press = [&](int n,int key){run(m,n,seat?0:key,seat?key:0);};
+        press(50,Strike);
+        int back = seat ? Right : Left;
+        if (route == 3) press(4,back);
+        press(17,Strike | (route == 3 ? back : route == 2 ? Up : 0));
+        auto s = m.view();
+        assert(s["volt"][seat][1] == route && s["volt"][seat][2] == 3);
+        assert(s["fighters"][1-seat]["damage"] == (route == 1 ? 23 : route == 2 ? 16 : 18));
+        assert(s["strikes"][1+3*seat] == 4);
+    }
+    {
+        Match m(4,0,33,HammerKit::Aligned,true,false);
+        run(m,countdown);
+        run(m,1,Low|Skill);
+        assert(!m.view().isMember("volt") && m.view()["fighters"][0]["pose"] == Secret);
+    }
+    {
+        Match m(7,0,33);
+        run(m,countdown);
+        run(m,44,Right,Left);
+        run(m,30,Low|Alt);
+        assert(m.view()["impact"]==(int(Impact::Periodic)<<4));
+        run(m,90);
+        assert(m.view()["impact"]==(int(Impact::Critical)<<4));
+        assert(m.view()["fighters"][1]["damage"]==15);
+        run(m,47);
+        assert(!m.view().isMember("impact"));
+    }
+    {
+        Match m(7,0,55);
+        run(m,countdown);
+        run(m,81,Strike);
+        for(int i=0;i<29;++i)m.step();
+        run(m,30,Strike);
+        assert(m.view()["fighters"][1]["hp"]==259);
+        run(m,1);
+        run(m,1,Strike);
+        run(m,21);
+        m.input(0,Strike);
+        m.input(0,0);
+        run(m,5);
+        assert(m.view()["music"][0][0]==1);
+        run(m,1);
+        assert(m.view()["music"][0][0]==2);
+    }
+    // Late guard input must reconstruct both a projectile and fatigue.
+    {
+        Timeline early(7,0,55), late(7,0,55);
+        for (int t=0;t<countdown+113;++t) {
+            const int age=t-countdown;
+            if(age>=0){
+                for(auto* game : {&early,&late}) {
+                    if(age%27<2) assert(game->input(0,age%27?0:Strike,1+2*(age/27)+age%27,t));
+                    if(age<=96 && age%12==0) assert(game->input(1,age==96?0:Right,1+age/12,t));
+                }
+                if(age==102) assert(early.input(1,Right,10,t));
+                if(age==109){
+                    assert(early.view()["fighters"][0]["fatigue"].asInt()>0);
+                    assert(late.view()["fighters"][0]["fatigue"]==0);
+                    assert(late.input(1,Right,10,t-7));
+                }
+            }
+            early.step();
+            late.step();
+            if(age>=109)assert(early.view(true)==late.view(true));
+        }
+        assert(early.view()["fighters"][0]["fatigue"].asInt()>0);
+        assert(early.view()["music"][0][11]==0);
+    }
+    {
+        Match m(7,0,55);
+        run(m,countdown);
+        for(int i=0;i<132;++i)run(m,1,i%27?0:Strike);
+        assert(m.view()["fighters"][0]["rage"]==100);
+        run(m,1,Ultimate|Strike,Right);
+        int stuns=0;
+        for(int i=1;i<240;++i){
+            run(m,1,Strike,Right);
+            const auto f=m.view()["fighters"];
+            assert(f[0]["pose"]==Finisher && f[0]["fatigue"]==0 && f[0]["pressure"]==0);
+            if(f[1]["pose"]==Stunned && f[1]["age"]==0){
+                assert(f[1]["lock"]==60 && f[1]["damage"]==11);
+                ++stuns;
+            }
+        }
+        assert(stuns==2);
+        run(m,1);
+        assert(m.view()["music"][0][10]==18);
+    }
+    // Drive a passive target all the way to the wall in either direction.
+    for (int seat : {0,1}) for (bool tap : {false,true}) {
+        Match m(seat?0:3,seat?3:0,17);
+        const int forward = seat ? Left : Right;
+        run(m,countdown);
+        run(m,168,forward,forward);
+        for (int t=0;t<54;++t) {
+            const int key = forward | ((!tap || t%16==0) ? Strike : 0);
+            run(m,1,seat?0:key,seat?key:0);
+            if (t==(tap?18:15)) {
+                const auto v=m.view();
+                assert(v["jade"][seat][14]==m.ticks());
+                const int delta=v["fighters"][seat]["x"].asInt()-v["fighters"][1-seat]["x"].asInt();
+                assert((seat?-delta:delta)>=64);
+            }
+        }
+        const auto o=m.view()["fighters"][1-seat];
+        assert(o["hp"]==225 && o["pose"]==Reeling);
+    }
+    // Jade commits to a route on the first tap, not on every held frame.
+    for (int seat : {0,1}) for (int route : {1,2,3}) {
+        Match m(seat ? 0 : 3,seat ? 3 : 0,878);
+        auto play=[&](int n,int key){run(m,n,seat?0:key,seat?key:0);};
+        const int forward=seat?Left:Right;
+        run(m,countdown);
+        play(54,forward);
+        m.input(seat,Strike|(route==2?forward:route==3?Up:0));
+        m.input(seat,0);
+        m.step();
+        play(15,Strike);
+        const auto mid=m.view();
+        assert(mid["jade"][seat][1]==route && mid["strikes"][0].asUInt()==878);
+        assert(mid["fighters"][1-seat]["damage"]==8);
+        assert(mid["fighters"][seat]["dir"]==((seat==1)^(route==2)?-1:1));
+        play(28,Strike);
+        const auto o=m.view()["fighters"][1-seat];
+        assert(o["hp"]==265-40 && o["pose"]==(route==1?Stunned:route==2?Reeling:Knocked));
+    }
+    for (int block : {0,int(LegacyGuard)}) {
+        Match m(3,0,17);
+        run(m,countdown);
+        run(m,35,Right);
+        run(m,16,Skill,block);
+        const auto start=m.view();
+        assert(start["fighters"][0]["x"]<start["fighters"][1]["x"]);
+        assert((start["jade"][0][2].asInt()>0)==!block);
+        run(m,1,0,block);
+        run(m,1,Skill,block);
+        const auto end=m.view()["fighters"];
+        assert((end[0]["x"]>end[1]["x"])==!block);
+        assert(end[1]["hp"]==start["fighters"][1]["hp"] && end[0]["cool"]==151);
+    }
+    {
+        Match m(3,0,17);
+        run(m,countdown);
+        run(m,28,Right);
+        run(m,31,Alt);
+        assert(m.view()["fighters"][1]["hp"]==245);
+        run(m,26,Left);
+        const auto v=m.view();
+        assert(v["jade"][1][0].asInt()>0 && v["fighters"][1]["hp"]==245);
+        run(m,1,Low|Alt);
+        assert(m.view()["fighters"][0]["pose"]==Idle);
+        run(m,170);
+        run(m,1,Low|Alt);
+        assert(m.view()["fighters"][0]["pose"]==Secret && m.view()["fighters"][0]["altCool"]==228);
+        run(m,40,Alt);
+        assert(m.view()["fighters"][0]["pose"]==Idle);
+    }
+    {
+        // Both returns refresh 30 movement ticks. Retreat still blocks
+        // in place, and the fighter can attack during the remaining ticks.
+        for (int key : {int(Left),int(Right),int(Strike),int(Skill),int(Jump)}) {
+            Match m(3,0,17);
+            run(m,countdown);
+            run(m,28,Right);
+            run(m,43,Alt);
+            assert(m.view()["jade"][1][0]==30);
+            run(m,6,0,Left);
+            assert(m.view()["jade"][1][0]==30 && m.view()["fighters"][1]["hp"]==245);
+            run(m,8,0,key);
+            const auto o=m.view()["fighters"][1];
+            assert(o["x"]==735 && o["y"]==0 && m.view()["jade"][1][0]==22);
+            if (key==Right) assert(o["pose"]==Block);
+            if (key==Strike) assert(o["pose"]==Punch);
+            if (key==Skill) assert(o["pose"]==Special);
+            if (key==Left) {
+                run(m,22,0,Left);
+                assert(m.view()["fighters"][1]["x"]==735 && m.view()["jade"][1][0]==0);
+                run(m,1,0,Left);
+                assert(m.view()["fighters"][1]["x"]==730);
+            }
+        }
+    }
+    {
+        Match old(3,6,17,HammerKit::Aligned,false);
+        run(old,countdown);run(old,1,Low|Skill);
+        assert(!old.view().isMember("jade") && old.view()["fighters"][0]["pose"]==Secret);
+        Timeline early(3,3,17), late(3,3,17);
+        for (int i=0;i<countdown+70;++i) {
+            if (i==countdown) assert(early.input(0,Alt,1,countdown));
+            if (i==countdown+7) assert(late.input(0,Alt,1,countdown));
+            early.step();late.step();
+            if (i>=countdown+7) assert(early.view()==late.view());
+        }
+    }
     {
         Match mirror(2,2,1);
         run(mirror,countdown);
@@ -52,6 +439,7 @@ int main(){
         use(16,Alt);
         victim=m.view()["fighters"][1-seat];
         assert(victim["hp"]==295-64 && victim["damage"]==44);
+        assert(m.view()["impact"]==(int(Impact::Critical) << (4*(1-seat))));
         run(m,16);
         assert(m.view()["fighters"][1-seat]["resist"]==60);
     }
@@ -148,9 +536,9 @@ int main(){
         run(m,1,Skill);
         run(m,45);
         auto out=m.view();
-        assert(out["fighters"][1]["hp"]==247 && out["ice"][1][6]==0);
+        assert(out["fighters"][1]["hp"]==245 && out["ice"][1][6]==0);
         for(int i=0;i<65 && !m.view()["ice"][1][6].asInt();++i)run(m,1);
-        assert(m.view()["ice"][1][6]==90 && m.view()["fighters"][1]["hp"]==247);
+        assert(m.view()["ice"][1][6]==90 && m.view()["fighters"][1]["hp"]==245);
         run(m,90,0,Left);
         auto v=m.view();
         assert(v["ice"][1][6]==0 && v["fighters"][1]["x"]==645 && v["fighters"][0]["orb"]==-1);
@@ -161,7 +549,7 @@ int main(){
         run(m,1,Low|Skill);
         run(m,128,Skill);
         auto v=m.view();
-        assert(v["fighters"][1]["hp"]==249 && v["ice"][1][6]==0);
+        assert(v["fighters"][1]["hp"]==247 && v["ice"][1][6]==0);
         assert(v["fighters"][0]["cool"]==52 && v["fighters"][0]["orb"]==-1);
         assert(v["ice"][0][3]==5);
     }
@@ -196,7 +584,7 @@ int main(){
         run(chain,countdown);
         run(chain,38,Right,Left);
         auto strike=[&](int n){run(chain,n,seat?0:Strike,seat?Strike:0);};
-        const int damage[]={9,10,12,20};
+        const int damage[]={10,11,13,24};
         for (int n=0;n<4;++n) {
             strike(n==0?4:n==3?19:16);
             auto s=chain.view();
@@ -206,7 +594,7 @@ int main(){
             assert(s["fighters"][seat]["rage"]==20*(n+1));
             if (n==3) {
                 assert(s["fighters"][1-seat]["pose"]==(sign>0?Reeling:Knocked));
-                assert(s["fighters"][1-seat]["hp"]==214);
+                assert(s["fighters"][1-seat]["hp"]==207);
             }
         }
         run(chain,35);
@@ -230,7 +618,7 @@ int main(){
             assert(t->input(1,Right,40,at));
         }
         auto v=t->view();
-        assert(v["fighters"][1]["pose"]==Block && v["fighters"][1]["hp"]==247);
+        assert(v["fighters"][1]["pose"]==Block && v["fighters"][1]["hp"]==244);
         assert(v["fighters"][0]["rage"]==60 && v["strikes"][6]==0);
     }
     assert(earlyGuard.view(true)==lateGuard.view(true));
@@ -247,7 +635,7 @@ int main(){
         assert(player()["pose"]==Dragon && enemy()["pose"]==Lifted);
         assert(enemy()["y"].asInt()==player()["y"].asInt()+28);
         play(28);
-        assert(enemy()["y"]==0 && player()["y"]==0 && enemy()["hp"]==239);
+        assert(enemy()["y"]==0 && player()["y"]==0 && enemy()["hp"]==235);
         for(int i=0;i<240 && player()["rage"]!=100;i++)
             play(1,std::abs(player()["x"].asInt()-enemy()["x"].asInt())>100?forward:Strike);
         play(18);
@@ -319,7 +707,7 @@ int main(){
             Match released=corner;
             run(released,19,Strike);
             auto v=released.view();
-            assert(v["fighters"][1]["pose"]==Reeling && v["fighters"][1]["damage"]==20);
+            assert(v["fighters"][1]["pose"]==Reeling && v["fighters"][1]["damage"]==24);
             assert(v["fighters"][0]["rage"]==20 && v["fighters"][0]["fatigue"]==0);
         }
         run(corner,count==1?4:count==4?19:16,Strike,Right);
@@ -333,7 +721,7 @@ int main(){
     }
     assert(corner.view()["fighters"][0]["pose"]==Punch);
     run(corner,4,Left|Jump|Skill|Strike,Strike);
-    assert(corner.view()["fighters"][0]["hp"]==256);
+    assert(corner.view()["fighters"][0]["hp"]==255);
     run(corner,25,Strike);
     auto tired=corner.view()["fighters"][0];
     assert(tired["fatigue"]==1 && tired["pose"]==Tired && tired["y"]==0);
@@ -379,10 +767,10 @@ int main(){
     Match skills(0,1);
     run(skills,countdown);
     run(skills,48,0,Skill);
-    assert(skills.view()["fighters"][0]["hp"]==247);
+    assert(skills.view()["fighters"][0]["hp"]==245);
     run(skills,55,Right,0);
     run(skills,23,Skill,0);
-    assert(skills.view()["fighters"][1]["hp"]==258);
+    assert(skills.view()["fighters"][1]["hp"]==255);
     run(skills,endTick-skills.ticks());
     assert(skills.view()["roundWinner"]==0 && !skills.over());
 
@@ -436,26 +824,51 @@ int main(){
         assert(battle.view()["fighters"][0]["rage"]==0);
         for (int i=0;i<240 && battle.view()["fighters"][0]["rage"]!=100;++i) {
             auto f=battle.view()["fighters"];
-            run(battle,1,f[1]["x"].asInt()-f[0]["x"].asInt()>100?Right:Strike);
+            run(battle,1,f[1]["x"].asInt()-f[0]["x"].asInt()>100?Right:id==7 && !(i%2)?0:Strike);
         }
         int before=battle.view()["fighters"][1]["hp"].asInt();
         auto ready=battle.view()["fighters"][0];
-        assert(ready["rage"]==100 && ready["canUlt"].asBool());
+        assert(ready["rage"]==100);
+        if(id==9||id==10){
+            assert(!ready["canUlt"].asBool());
+            run(battle,1,Ultimate);
+            assert(battle.view()["fighters"][0]["rage"]==100);
+            run(battle,34); // An unrelated earlier knockdown still protects the target.
+        }
+        assert(battle.view()["fighters"][0]["canUlt"].asBool());
         run(battle,1,Ultimate);
         auto spent=battle.view()["fighters"][0];
         assert(spent["rage"]==0 && spent["pose"]==Finisher && !spent["canUlt"].asBool());
         run(battle,45,Ultimate);
         auto after=battle.view()["fighters"];
-        if (id==0 || id==1 || id==6) assert(after[1]["hp"].asInt()<before);
+        if (id==7) {
+            assert(after[0]["pose"]==Finisher && after[1]["hp"]==before);
+            run(battle,48,Low|Strike);
+            assert(battle.view()["music"][0][10]==18);
+            after=battle.view()["fighters"];
+            assert(after[1]["hp"].asInt()<before);
+        } else if(id==10){
+            assert(after[0]["pose"]==Theatre);
+            run(battle,105);
+            after=battle.view()["fighters"];
+            assert(before-after[1]["hp"].asInt()==80);
+        } else if(id==9){
+            assert(after[0]["pose"]==Petals);
+            run(battle,116);
+            after=battle.view()["fighters"];
+            assert(before-after[1]["hp"].asInt()==90);
+        } else if (id==0 || id==1 || id==6 || id==8) assert(after[1]["hp"].asInt()<before);
         else assert(after[0]["buffLeft"].asInt()>0);
         assert(after[0]["rage"]==0 && after[0]["pose"]!=Finisher);
         run(battle,1,Alt);
-        assert(battle.view()["fighters"][0]["pose"]==(id==2 ? Orbit : Burst));
-        run(battle,id==2 ? 120 : 30);
+        assert(battle.view()["fighters"][0]["pose"]==(id==2 ? Orbit : id==8?Drink:Burst));
+        run(battle,id==2 ? 120 : id==8?34:id==9?54:30);
         run(battle,1,Low|Skill);
-        assert(battle.view()["fighters"][0]["pose"]==Secret);
+        assert(battle.view()["fighters"][0]["pose"]==(id==5?YieldPalm:id==3||id==4||id==7||id==8?Special:Secret));
         auto p=battle.view()["fighters"][0];
-        assert(p["altCool"].asInt()>0 && p["cool"].asInt()>0 && p["secretCool"]==p["cool"]);
+        assert(p["altCool"].asInt()>0 && p["cool"].asInt()>0);
+        if (id==8) assert(p["secretCool"]==0);
+        else assert(p["secretCool"]==p[id==3||id==4||id==5||id==7?"altCool":"cool"]);
     }
     // A direction change cannot spend the same button twice, even on the
     // penultimate tick. The other button remains available throughout.
@@ -466,17 +879,20 @@ int main(){
             run(cd,1,secretFirst ? Low|Skill : Skill);
             const int duration=cd.view()["fighters"][0]["cool"].asInt();
             assert(duration>80);
-            run(cd,40);
+            const int recovery=id==5?48:40;
+            run(cd,recovery);
             run(cd,1,secretFirst ? Skill : Low|Skill);
             auto p=cd.view()["fighters"][0];
-            assert(p["pose"]==Idle && p["cool"]==duration-41 && p["secretCool"]==p["cool"]);
+            assert(p["pose"]==Idle && p["cool"]==duration-recovery-1);
+            if (id==8) assert(p["secretCool"]==0); // Independent counter.
+            else assert(p["secretCool"]==p[id==3||id==4||id==5||id==7?"altCool":"cool"]);
             run(cd,1,Alt);
-            assert(cd.view()["fighters"][0]["pose"]==Burst);
-            run(cd,duration-43);
+            assert(cd.view()["fighters"][0]["pose"]==(id==8?Drink:Burst));
+            run(cd,duration-recovery-3);
             assert(cd.view()["fighters"][0]["cool"]==1);
             run(cd,1,secretFirst ? Skill : Low|Skill);
             auto ready=cd.view()["fighters"][0];
-            assert(ready["pose"]==(secretFirst?Special:Secret) && ready["cool"]==duration);
+            assert(ready["pose"]==(id==5?YieldPalm:secretFirst||id==3||id==4||id==7||id==8?Special:Secret) && ready["cool"]==duration);
         }
     }
     Match stagger(0,0);
@@ -532,8 +948,9 @@ int main(){
         return handleGameRoom(user,q,[]{return "arena";});
     };
     req("a","create");
-    assert(req("a","fighter",7).reply["error"]=="invalid");
-    req("a","fighter",6);
+    assert(req("a","fighter",fighterCount).reply["error"]=="invalid");
+    assert(req("a","fighter",6).reply["error"]=="invalid");
+    req("a","fighter",5);
     const auto firstDeadline=req("b","join").pickDeadline;
     assert(req("c","join").reply["error"]=="full");
     assert(req("a","ready").startArena.empty());
@@ -541,7 +958,7 @@ int main(){
     auto start=req("b","ready");
     assert(start.startArena=="arena");
     assert(finishArenaPick("arena",firstDeadline,firstDeadline).startArena.empty());
-    assert(start.reply["room"]["state"]["fighters"][0]["id"]==6);
+    assert(start.reply["room"]["state"]["fighters"][0]["id"]==5);
     assert(start.reply["room"]["state"]["fighters"][1]["id"]==0);
     assert(req("a","action").reply["error"]=="phase");
     assert(req("a","undoRequest").reply["error"]=="phase");
@@ -680,7 +1097,8 @@ int main(){
     auto next=pick("replacement","join").pickDeadline;
     assert(next>due && finishArenaPick("pick",due,next).startArena.empty());
     assert(finishArenaPick("pick",next,next-milliseconds(1)).pickDeadline==next);
-    assert(pick("host","ready",7).reply["error"]=="invalid");
+    assert(pick("host","ready",fighterCount).reply["error"]=="invalid");
+    assert(pick("host","ready",6).reply["error"]=="invalid");
     assert(pick("host","ready",4).update["room"]["players"][0]["fighter"]==4);
     assert(pick("host","fighter",6).reply["error"]=="phase");
     assert(pick("host","ready",1).reply["room"]["players"][0]["fighter"]==4);
@@ -697,6 +1115,161 @@ int main(){
     }
     assert(pick("replacement","ready",6).reply["error"]=="phase");
     assert(finishArenaPick("pick",next,next+seconds(1)).startArena.empty());
+    for(bool support : {false,true}){
+        const std::string room=support?"qian":"qian-mixed";
+        auto play=[&](int seat,const char* op){
+            Json::Value q;
+            q["requestId"]="bells";q["op"]=op;q["game"]="arena";q["roomId"]=room;
+            q["arenaStream"]=1;q["rollback"]=1;
+            if(!seat||support)q["arenaQian"]=1;
+            if(std::string(op)=="ready")q["fighter"]=seat?1:10;
+            return handleGameRoom(room+std::to_string(seat),q,[room]{return room;});
+        };
+        play(0,"create");play(1,"join");
+        auto pick=play(0,"ready");
+        if(!support){assert(pick.reply["error"]=="update_client");continue;}
+        auto started=play(1,"ready");
+        assert(started.startArena==room && started.reply["room"]["arenaQian"]==1);
+        const auto state=advanceArena(room).update["state"];
+        assert(state["qian"][0].size()==3 && state["qian"][1].size()==0);
+    }
+    for(bool support : {false,true}){
+        const std::string room=support?"ling":"ling-mixed";
+        auto play=[&](int seat,const char* op){
+            Json::Value q;
+            q["requestId"]="bells";q["op"]=op;q["game"]="arena";q["roomId"]=room;
+            q["arenaStream"]=1;q["rollback"]=1;
+            if(!seat||support)q["arenaLing"]=1;
+            if(std::string(op)=="ready")q["fighter"]=seat?1:9;
+            return handleGameRoom(room+std::to_string(seat),q,[room]{return room;});
+        };
+        play(0,"create");play(1,"join");
+        auto pick=play(0,"ready");
+        if(!support){assert(pick.reply["error"]=="update_client");continue;}
+        auto started=play(1,"ready");
+        assert(started.startArena==room && started.reply["room"]["arenaLing"]==1);
+        const auto state=advanceArena(room).update["state"];
+        assert(state["ling"][0].size()==7 && state["ling"][1].size()==2);
+    }
+    for (bool support : {false,true}) {
+        const std::string room=support?"shen":"shen-mixed";
+        auto join=[&](int seat,const char* op){
+            Json::Value q;
+            q["requestId"]="cap";q["op"]=op;q["game"]="arena";q["roomId"]=room;
+            q["arenaStream"]=1;q["rollback"]=1;
+            q["arenaShen"]=(!seat || support)?2:1;
+            if (std::string(op)=="ready") q["fighter"]=seat?4:8;
+            return handleGameRoom(room+std::to_string(seat),q,[room]{return room;});
+        };
+        join(0,"create"); join(1,"join");
+        const auto pickSword=join(0,"ready");
+        if (!support) {
+            assert(pickSword.reply["error"]=="update_client");
+            continue;
+        }
+        const auto started=join(1,"ready");
+        assert(started.startArena==room && started.reply["room"]["arenaShen"]==2);
+        const auto compact=advanceArena(room).update["state"];
+        assert(compact["shen"][0].size()==9 && compact["shen"][1].size()==0);
+    }
+    for (bool support : {false,true}) {
+        const std::string room=support?"monk":"monk-mixed";
+        auto join=[&](int seat,const char* op){
+            Json::Value q;
+            q["requestId"]="cap";q["op"]=op;q["game"]="arena";q["roomId"]=room;
+            q["arenaStream"]=1;q["rollback"]=1;
+            if (!seat || support) q["arenaMonk"]=1;
+            if (std::string(op)=="ready") q["fighter"]=seat?4:5;
+            return handleGameRoom(room+std::to_string(seat),q,[room]{return room;});
+        };
+        join(0,"create");join(1,"join");join(0,"ready");
+        const auto start=join(1,"ready");
+        assert(start.startArena==room);
+        const auto state=start.reply["room"]["state"];
+        assert(state.isMember("monk")==support);
+        const auto compact=advanceArena(room).update["state"];
+        assert(compact.isMember("fightersV1") && compact.isMember("monk")==support);
+        if (support) {
+            assert(compact["monk"][0].size()==21 && compact["monk"][1].size()==1);
+            assert(compact["strikes"].size()==7);
+        }
+        join(0,"leave");
+    }
+    for (bool support : {false,true}) {
+        const std::string room=support?"volt":"volt-mixed";
+        auto join=[&](int seat,const char* op){
+            Json::Value q;
+            q["requestId"]="cap";q["op"]=op;q["game"]="arena";q["roomId"]=room;
+            q["arenaStream"]=1;q["rollback"]=1;
+            q["arenaVolt"]=(!seat || support) ? 2 : 1;
+            if (std::string(op)=="ready") q["fighter"]=seat?5:4;
+            return handleGameRoom(room+std::to_string(seat),q,[room]{return room;});
+        };
+        join(0,"create");join(1,"join");join(0,"ready");
+        const auto start=join(1,"ready");
+        assert(start.startArena==room);
+        const auto state=start.reply["room"]["state"];
+        assert(state.isMember("volt")==support);
+        const auto compact=advanceArena(room).update["state"];
+        assert(compact.isMember("fightersV1") && compact.isMember("volt")==support);
+        if (support) {
+            assert(compact["volt"][0].size()==15 && compact["volt"][1].size()==1);
+            assert(compact["strikes"].size()==7);
+        }
+        join(0,"leave");
+    }
+    for (bool support : {false,true}) {
+        const std::string room=support?"jade":"jade-mixed";
+        auto join=[&](int seat,const char* op){
+            Json::Value q;
+            q["requestId"]="cap";q["op"]=op;q["game"]="arena";q["roomId"]=room;
+            q["arenaStream"]=1;q["rollback"]=1;
+            if (!seat || support) q["arenaJade"]=3;
+            if (std::string(op)=="ready") q["fighter"]=seat?5:3;
+            return handleGameRoom(room+std::to_string(seat),q,[room]{return room;});
+        };
+        join(0,"create");join(1,"join");join(0,"ready");
+        const auto start=join(1,"ready");
+        assert(start.startArena==room);
+        const auto state=start.reply["room"]["state"];
+        assert(state.isMember("jade")==support);
+        const auto compact=advanceArena(room).update["state"];
+        assert(compact.isMember("fightersV1") && compact.isMember("jade")==support);
+        if (support) {
+            assert(compact["jade"][0].size()==15 && compact["jade"][1].size()==1);
+            assert(compact["strikes"].size()==7);
+        }
+        join(0,"leave");
+    }
+    for (bool support : {false,true}) {
+        const std::string room=support?"music":"music-mixed";
+        auto send=[&](int seat,const char* op,int fighter=0){
+            Json::Value q;
+            q["requestId"]="cap";q["op"]=op;q["game"]="arena";q["roomId"]=room;
+            q["arenaStream"]=1;q["rollback"]=1;q["fighter"]=fighter;
+            q["arenaMusic"]=(!seat || support) ? 2 : 1;
+            return handleGameRoom(room+std::to_string(seat),q,[room]{return room;});
+        };
+        send(0,"create");
+        const auto join=send(1,"join");
+        assert(join.reply["room"].isMember("arenaMusic")==support);
+        if(!support){
+            assert(send(0,"fighter",7).reply["error"]=="update_client");
+            assert(send(0,"ready",7).reply["error"]=="update_client");
+        }else{
+            send(0,"ready",7);
+            send(1,"leave");
+            auto again=send(1,"join");
+            assert(again.reply["room"]["players"][0]["fighter"]==0);
+            assert(!again.reply["room"]["players"][0]["ready"].asBool());
+            send(0,"ready",7);
+            assert(send(1,"ready",7).startArena==room);
+            auto compact=advanceArena(room).update["state"];
+            assert(compact.isMember("fightersV1") && compact["music"][0].size()==13);
+            assert(compact["music"][1].size()==13);
+        }
+        send(0,"leave");
+    }
     std::cout<<"Arena combat, timing, arbitration and room checks passed\n";
 }
 CPP
