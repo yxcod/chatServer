@@ -125,7 +125,17 @@ std::string notificationBody(const Json::Value& message)
     // 隐私消息的正文只能存在于在线会话内存中，任何系统推送或摘要都不得泄露。
     if (message.get("privacyMode", false).asBool()) return "[隐私信息]";
     const int type = jsonInt(message["msgType"]);
-    if (type == 1) return message["msgContent"].asString();
+    if (type == 1)
+    {
+        const auto text = message["msgContent"].asString();
+        if (text.rfind(u8"[游戏邀请] ", 0) == 0)
+        {
+            const auto link = text.find("bigchat://game/");
+            if (link != std::string::npos)
+                return text.substr(0, (std::min)(text.find_first_of("\r\n"), link));
+        }
+        return text;
+    }
     if (type == 2) return "[图片]";
     if (type == 3) return "[语音]";
     if (type == 4) return "[视频]";

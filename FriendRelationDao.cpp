@@ -588,43 +588,28 @@ std::string FriendRelationDao::getFriendRemark(const std::string& userId1, const
 
 int FriendRelationDao::updateFriendRemark(const std::string& userId1, const std::string& userId2, const std::string& remark) const
 {
-    std::string updateSql =
-        "UPDATE friendrelation "
-        "SET "
-        "  toRemark = CASE "
-        "               WHEN fromUserId = ? AND toUserId = ? THEN ? "
-        "               ELSE toRemark "
-        "             END, "
-        "  fromRemark = CASE "
-        "                 WHEN fromUserId = ? AND toUserId = ? THEN ? "
-        "                 ELSE fromRemark "
-        "               END, "
-        "  updateTime = ? "
-        "WHERE (fromUserId = ? AND toUserId = ?) "
-        "   OR (fromUserId = ? AND toUserId = ?);";
+    // updateTime records the request decision, not edits to a display name.
+    const std::string updateSql =
+        "UPDATE friendrelation SET "
+        "toRemark = CASE WHEN fromUserId = ? THEN ? ELSE toRemark END, "
+        "fromRemark = CASE WHEN toUserId = ? THEN ? ELSE fromRemark END "
+        "WHERE status = 1 AND ((fromUserId = ? AND toUserId = ?) "
+        "OR (fromUserId = ? AND toUserId = ?))";
 
     auto con = Logger::GetInstance().createConnection();
-    const uint64_t now = Logger::GetInstance().getcurrentTime();
 
     try
     {
         std::unique_ptr<sql::PreparedStatement> pstmt(
             con->prepareStatement(updateSql));
-        // for toRemark
         pstmt->setString(1, userId1);
-        pstmt->setString(2, userId2);
-        pstmt->setString(3, remark);
-        // for fromRemark
-        pstmt->setString(4, userId2);
+        pstmt->setString(2, remark);
+        pstmt->setString(3, userId1);
+        pstmt->setString(4, remark);
         pstmt->setString(5, userId1);
-        pstmt->setString(6, remark);
-        // updateTime
-        pstmt->setUInt64(7, now);
-        // WHERE
+        pstmt->setString(6, userId2);
+        pstmt->setString(7, userId2);
         pstmt->setString(8, userId1);
-        pstmt->setString(9, userId2);
-        pstmt->setString(10, userId2);
-        pstmt->setString(11, userId1);
 
         return pstmt->executeUpdate();
     }
@@ -641,12 +626,32 @@ std::vector<FriendRelation> FriendRelationDao::getRecentFriendApplyByUser(const 
     const uint64_t recentWindow = 3ULL * 24ULL * 60ULL * 60ULL * 1000ULL;
     const uint64_t cutoff = nowTs > recentWindow ? nowTs - recentWindow : 0;
 
-    std::string selectSql =
-        "SELECT * FROM friendrelation "
-        "WHERE (fromUserId = ? OR toUserId = ?) "
-        "  AND status IN (1, 2) "
-        "  AND updateTime >= ? "
-        "ORDER BY updateTime DESC, id DESC LIMIT 50";
+    // Old versions also advanced updateTime on remark changes. Recover the
+    // original acceptance from the automatic verification for this request.
+    // A decision cannot occur later than the 72-hour request lifetime.
+    const uint64_t earliestRequest = cutoff > recentWindow ? cutoff - recentWindow : 0;
+    const std::string selectSql = R"SQL(
+        SELECT * FROM (
+            SELECT f.*, CASE WHEN f.status = 1 THEN COALESCE((
+                SELECT MIN(c.sendTime) FROM chatrecord c
+                WHERE c.sessionId IN (CAST(CONCAT(f.fromUserId, '_', f.toUserId) AS BINARY),
+                                      CAST(CONCAT(f.toUserId, '_', f.fromUserId) AS BINARY))
+                  AND c.sendUserId = CAST(f.fromUserId AS BINARY)
+                  AND c.receiveId = CAST(f.toUserId AS BINARY)
+                  AND c.receiveType = 1 AND c.msgType = 1
+                  AND c.sendTime >= f.createTime AND c.sendTime < f.updateTime
+                  AND (c.extendInfo LIKE '%"kind":"friend_verification"%'
+                       OR (c.extendInfo IN ('{"ex":1}', '{"ex": 1}')
+                           AND c.msgContent LIKE '%"kind":"friend_verification"%'))
+            ), f.updateTime) ELSE f.updateTime END AS eventTime
+            FROM friendrelation f
+            WHERE (f.fromUserId = ? OR f.toUserId = ?) AND f.status IN (1, 2)
+              AND f.createTime >= ? AND f.updateTime > ?
+        ) events
+        WHERE eventTime > ? AND eventTime <= ?
+          AND eventTime BETWEEN createTime AND createTime + ?
+        ORDER BY eventTime DESC, id DESC LIMIT 50
+    )SQL";
 
     auto con = Logger::GetInstance().createConnection();
 
@@ -658,7 +663,11 @@ std::vector<FriendRelation> FriendRelationDao::getRecentFriendApplyByUser(const 
             con->prepareStatement(selectSql));
         pstmt->setString(1, userName);
         pstmt->setString(2, userName);
-        pstmt->setUInt64(3, cutoff);
+        pstmt->setUInt64(3, earliestRequest);
+        pstmt->setUInt64(4, cutoff);
+        pstmt->setUInt64(5, cutoff);
+        pstmt->setUInt64(6, nowTs);
+        pstmt->setUInt64(7, recentWindow);
 
         res.reset(pstmt->executeQuery());
         while (res->next())
@@ -673,7 +682,7 @@ std::vector<FriendRelation> FriendRelationDao::getRecentFriendApplyByUser(const 
             relation.setSource(res->getString("source"));
             relation.setApplyMsg(res->getString("applyMsg"));
             relation.setCreateTime(res->getUInt64("createTime"));
-            relation.setUpdateTime(res->getUInt64("updateTime"));
+            relation.setUpdateTime(res->getUInt64("eventTime"));
 
             relations.push_back(relation);
         }

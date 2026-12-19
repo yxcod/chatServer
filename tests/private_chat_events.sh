@@ -6,6 +6,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cat > "$tmp/check.cpp" <<'CPP'
 #include <cassert>
+#include <algorithm>
 #include <functional>
 #include <sstream>
 #include <vector>
@@ -52,7 +53,20 @@ struct ChatWSServer {
 CPP
 sed -n '/void deleteFriend(const HttpRequestPtr/,/^	}/p' FriendController.h >> "$tmp/check.cpp"
 cat >> "$tmp/check.cpp" <<'CPP'
+int jsonInt(const Json::Value& value) { return value.asInt(); }
+CPP
+sed -n '/^std::string notificationBody(/,/^}/p' ChatManageController.cpp >> "$tmp/check.cpp"
+cat >> "$tmp/check.cpp" <<'CPP'
 int main() {
+    Json::Value invite;
+    invite["msgType"] = 1;
+    invite["msgContent"] = u8"[游戏邀请] 全信对决\nbigchat://game/arena/room";
+    assert(notificationBody(invite) == u8"[游戏邀请] 全信对决");
+    assert(invite["msgContent"].asString().find("bigchat://") != std::string::npos);
+    invite["msgContent"] = "ordinary\nmessage";
+    assert(notificationBody(invite) == "ordinary\nmessage");
+    invite["privacyMode"] = true;
+    assert(notificationBody(invite) == u8"[隐私信息]");
     Request req;
     req.data["fromUserName"]="alice";
     req.data["toUserName"]="bob";

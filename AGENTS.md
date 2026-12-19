@@ -28,3 +28,12 @@
   additions, including headers. For a branch check, pass its base commit.
   Inspect calls split across lines manually. When Windows is available,
   rebuild Release x64 without local overrides and report what was verified.
+
+## Backend delivery
+
+- The backend is compiled on another computer. Whenever a task changes backend
+  code, run the relevant checks, commit the task's backend changes and push
+  them to origin before finishing. Include the tests and build files needed
+  on the other computer. Leave unrelated work untouched.
+- Verify the remote branch contains the commit and report the branch and
+  short commit ID. If the push fails, report what remains local and why.
