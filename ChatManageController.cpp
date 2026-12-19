@@ -333,6 +333,12 @@ void removePrivacyMedia(const PrivacyMessageState& state)
     std::error_code ignored;
     std::filesystem::remove(
         root / state.mediaOwnerId / state.mediaName, ignored);
+    if (state.messageType == 4)
+    {
+        std::filesystem::remove(
+            std::filesystem::path("./imageData") / state.mediaOwnerId /
+                (state.mediaName + ".cover.jpg"), ignored);
+    }
 }
 
 void expireUnreadPrivacyMessage(const std::string& key)
@@ -377,7 +383,7 @@ void registerPrivacyMessage(const Json::Value& jsonMsg,
         if (reader->parse(content.data(), content.data() + content.size(),
                           &payload, &errors))
         {
-            state.mediaOwnerId = payload.get("ownerId", senderId).asString();
+            // Only remove uploads belonging to the authenticated sender.
             state.mediaName = payload.get(
                 state.messageType == 3 ? "audioName" : "storedName", "").asString();
         }
