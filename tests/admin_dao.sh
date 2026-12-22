@@ -20,6 +20,22 @@ INSERT INTO userinfo VALUES(9,'fixture','Example','region','signature',170000000
 SQL
 db "$schema" < sql/admin_phase1.sql
 db "$schema" < sql/admin_phase1.sql
+db "$schema" < sql/admin_safety.sql
+db "$schema" <<'SQL'
+CREATE TABLE chatrecord (id INT PRIMARY KEY);
+INSERT INTO chatrecord WITH RECURSIVE x(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM x WHERE n<1000) SELECT n FROM x;
+CREATE TABLE groupMessage AS SELECT 1 id;
+CREATE TABLE groupConversations AS SELECT 1 id;
+CREATE TABLE groupMsgRead AS SELECT 1 id;
+CREATE TABLE conversations AS SELECT 1 id;
+CREATE TABLE private_chat_history_visibility AS SELECT 1 id;
+CREATE TABLE voiceTranscription AS SELECT 1 id;
+CREATE TABLE groupResource AS SELECT 1 id;
+CREATE TABLE moment AS SELECT 1 id;
+INSERT INTO friendrelation VALUES(1,'fixture','friend');
+INSERT INTO groupMember VALUES(0,'fixture');
+
+SQL
 cp AdminDao.cpp AdminDao.h AdminModel.h LoginDao.cpp LoginDao.h EncryptUtil.h EncryptUtil.cpp "$tmp"
 cat > "$tmp/DatabaseConnectionPool.h" <<'CPP'
 #pragma once
@@ -130,9 +146,53 @@ int main(){
     auto fresh=login.loginAccount("fixture");
     assert(fresh.sessionVersion==old.sessionVersion+1 && !login.isSessionActive("fixture",old.sessionVersion));
     assert(encrypt.verifyPassword("recovered",fresh.password,fresh.salt));
+    auto db=DatabaseConnectionPool::instance().acquire();
+    std::unique_ptr<sql::Statement> stmt(db->createStatement());
+    stmt->execute("INSERT INTO login(id,userAccount,isBan,sessionVersion) VALUES(3,'banned',1,8)");
+    auto open=AdminDao::safety();
+    assert(open.phase==0 && !open.generation);
+    AdminSafetyModel clearing{1,2,now,std::string(512,'a')};
+    AdminEventModel start{"","safetyStart","test","","",now};
+    start.otpStep=1234;
+    rejected=false;
+    try { AdminDao::transition(open,clearing,start); } catch(...) { rejected=true; }
+    assert(rejected && AdminDao::safety().phase==0 && login.isSessionActive("fixture",fresh.sessionVersion));
+    start.otpStep=0;
+    assert(AdminDao::transition(open,clearing,start));
+    assert(!AdminDao::transition(open,clearing,start));
+    assert(!login.isSessionActive("fixture",fresh.sessionVersion));
+    assert(!AdminDao::transition(clearing,open,start));
+    unsigned table=0;
+    for(int i=0;i<4;i++) assert(!AdminDao::clearChatBatch(table));
+    assert(table==3 && AdminDao::safety().phase==2);
+    // Simulate restart after the first thousand private messages.
+    table=0;
+    while(!AdminDao::clearChatBatch(table)) {}
+    auto locked=clearing;
+    locked.phase=1;
+    assert(AdminDao::transition(clearing,locked,{"","safetyCleared","system","","",now}));
+    open=locked;
+    open.phase=0;
+    assert(AdminDao::transition(locked,open,{"","safetyStop","test","","",now}));
+    assert(AdminDao::safety().generation==now && AdminDao::safety().phase==0);
+    assert(login.loginAccount("banned").isBan==1 && login.loginAccount("closed").isBan==2);
+    assert(login.loginAccount("fixture").password==fresh.password);
+    rejected=false;
+    table=0;
+    try {AdminDao::clearChatBatch(table);} catch(...) {rejected=true;}
+    assert(rejected);
 }
 CPP
 ${CXX:-c++} -std=c++17 -I"$JDBC_PREFIX/include" -L"$JDBC_PREFIX/lib64" -L"$JDBC_PREFIX/lib" \
   -I"${OPENSSL_PREFIX:-/opt/homebrew/opt/openssl@3}/include" -L"${OPENSSL_PREFIX:-/opt/homebrew/opt/openssl@3}/lib" \
   "$tmp/AdminDao.cpp" "$tmp/LoginDao.cpp" "$tmp/EncryptUtil.cpp" "$tmp/test.cpp" -lmysqlcppconn -lcrypto -o "$tmp/check"
 TEST_SCHEMA="$schema" "$tmp/check"
+
+for table in chatrecord groupMessage groupConversations groupMsgRead conversations private_chat_history_visibility voiceTranscription; do
+  test "$(db "$schema" -N -e "SELECT COUNT(*) FROM $table")" = 0
+done
+for table in groupResource moment userinfo friendrelation groupMember; do
+  test "$(db "$schema" -N -e "SELECT COUNT(*) FROM $table")" = 1
+done
+db "$schema" < sql/admin_safety.sql
+test "$(db "$schema" -N -e "SELECT generation FROM admin_safety")" = 1700000000000

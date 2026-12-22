@@ -31,6 +31,7 @@ public:
 
     static std::vector<std::string> onlineAccounts();
     static std::unique_lock<std::shared_mutex> tryLockOffline(const std::string& account);
+    static void disconnectForSafety();
     static void revokeAccount(const std::string& account);
     // 按用户关闭 WebSocket 连接
     static void closeConnectionByUser(const std::string& userName, bool invalidate = false);

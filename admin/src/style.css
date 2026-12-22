@@ -952,3 +952,4 @@ button.notice {
 .recovery-row > div { flex: 1 1 260px; overflow-wrap: anywhere; }
 .recovery-row strong { color: #1c2c3e; font-size: 16px; }
 .recovery-row b { color: var(--green); letter-spacing: 4px; font-size: 23px; }
+button.safety-warning { background: #fff2ef; border-color: #ffd1c8; color: #aa3729; }

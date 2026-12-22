@@ -6,6 +6,9 @@ namespace consoleapp
 {
 struct AdminDao
 {
+    static AdminSafetyModel safety();
+    static bool transition(const AdminSafetyModel &before, const AdminSafetyModel &after, AdminEventModel event);
+    static bool clearChatBatch(unsigned &table);
     static Page<Account> users(const std::string &query, int state, int offset, const std::string &id,
                                const std::vector<std::string> *online);
     static Page<AdminEventModel> events(const std::string &scope, const std::string &account, int offset);

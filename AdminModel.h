@@ -10,6 +10,12 @@ inline Millis midnight(Millis ms)
 {
     return ms - (ms + 8 * 3600000) % day;
 }
+struct AdminSafetyModel
+{
+    int singleton = 1, phase = 0;
+    Millis generation = 0;
+    std::string proof;
+};
 struct AdminBanModel
 {
     std::string loginId;

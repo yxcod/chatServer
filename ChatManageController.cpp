@@ -1,5 +1,6 @@
 #include "ChatManageController.h"
 #include "AdminService.h"
+#include "SafetyMode.h"
 #include <shared_mutex>
 #include "FriendRelationDao.h"
 #include "GameRoomService.h"
@@ -532,6 +533,40 @@ std::unique_lock<std::shared_mutex> ChatWSServer::tryLockOffline(const std::stri
     return gate;
 }
 
+void ChatWSServer::disconnectForSafety()
+{
+    std::unordered_map<std::string, WebSocketConnectionPtr> sockets;
+    {
+        std::lock_guard<std::mutex> lock(connMutex);
+        sockets.swap(onlineUsers);
+        for (const auto &entry : sockets) {
+            revokeLinks(entry.first);
+            gamePresence.disconnect(entry.first);
+        }
+    }
+    Json::Value event;
+    event["type"] = "sessionInvalidated";
+    event["message"] = u8"安全模式已开启，请等待管理员解除后重新登录";
+    event["safety"] = consoleapp::safetyStatus();
+    const auto payload = jsonString(event);
+    for (const auto &entry : sockets) {
+        if (entry.second && entry.second->connected()) {
+            entry.second->send(payload);
+            entry.second->shutdown();
+        }
+    }
+    std::unordered_map<std::string, PrivacyMessageState> ephemeral;
+    {
+        std::lock_guard<std::mutex> lock(privacyMessagesMutex);
+        ephemeral.swap(privacyMessages);
+    }
+    for (const auto &item : ephemeral) removePrivacyMedia(item.second);
+    for (const auto &entry : sockets) {
+        try { HeartbeatManager::GetInstance().handleDisconnect(entry.first); }
+        catch (...) { LOG_WARN << "Failed to update disconnected user presence"; }
+    }
+}
+
 void ChatWSServer::revokeAccount(const std::string& account)
 {
     // Wait for handshakes which passed DB validation before the version bump.
@@ -777,6 +812,15 @@ void ChatWSServer::notifyMomentInteraction(
 void ChatWSServer::handleNewConnection(const HttpRequestPtr& req,
     const WebSocketConnectionPtr& conn)
 {
+    auto lease = consoleapp::safetyGate.enter();
+    if (!lease) {
+        Json::Value event;
+        event["type"] = "sessionInvalidated";
+        event["safety"] = consoleapp::safetyStatus();
+        conn->send(jsonString(event));
+        conn->shutdown();
+        return;
+    }
     if (req->path() == "/api/game") {
         conn->setContext(std::make_shared<Identity>(Identity{Pending, {}}));
         // Until bound, accept only one handshake, never a chat command.
@@ -802,6 +846,7 @@ void ChatWSServer::handleNewConnection(const HttpRequestPtr& req,
     {
         Json::Value event;
         event["type"] = "sessionInvalidated";
+        event["safety"] = consoleapp::safetyStatus();
         event["message"] = u8"登录状态已失效，请重新登录";
         conn->send(jsonString(event));
         conn->shutdown();
@@ -847,6 +892,8 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
     std::string&& message,
     const WebSocketMessageType& type)
 {
+    auto lease = consoleapp::safetyGate.enter();
+    if (!lease) return;
     if (type != WebSocketMessageType::Text)
     {
         return;

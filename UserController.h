@@ -89,6 +89,7 @@ public:
 		UserLoginService login;
 		auto result = login.login(userAccount, password);
 		consoleapp::recordLogin(userAccount, result["code"].asInt());
+        result["safety"] = consoleapp::safetyStatus();
 		callback(HttpResponse::newHttpJsonResponse(result));
 	}
 	//获取用户信息

@@ -47,6 +47,69 @@ void appendEvent(Db &db, const AdminEventModel &e)
 const std::string joinProfile = " FROM login l LEFT JOIN userinfo u ON u.userName=l.userAccount ";
 } // namespace
 
+namespace
+{
+// Only chat history and its derived data. No account, resource, media or social tables.
+constexpr const char *chatTables[] = {
+    "groupMsgRead", "groupMessage", "groupConversations", "chatrecord",
+    "private_chat_history_visibility", "conversations", "voiceTranscription"
+};
+}
+AdminSafetyModel AdminDao::safety()
+{
+    auto db = DatabaseConnectionPool::instance().acquire();
+    AdminSafetyModel state;
+    state.phase = -1;
+    read(*db, "SELECT singleton,phase,generation,proof FROM admin_safety WHERE singleton=1", {}, [&](Row &r) {
+        state = {r.getInt(1), r.getInt(2), r.getUInt64(3), r.getString(4).asStdString()};
+    });
+    if (state.phase < 0 || state.phase > 2 || (state.phase && !state.generation) ||
+        (state.generation && state.proof.size() != 512))
+        throw std::runtime_error("Invalid admin_safety state");
+    return state;
+}
+
+bool AdminDao::transition(const AdminSafetyModel &before, const AdminSafetyModel &after, AdminEventModel event)
+{
+    const bool starting = before.phase == 0 && after.phase == 2;
+    if (starting) {
+        if (after.generation <= before.generation || after.proof.size() != 512) return false;
+    } else if (!((before.phase == 2 && after.phase == 1) || (before.phase == 1 && after.phase == 0)) ||
+               before.generation != after.generation || before.proof != after.proof) return false;
+    auto db = DatabaseConnectionPool::instance().acquire();
+    db->setAutoCommit(false);
+    if (starting) {
+        for (const auto table : chatTables)
+            read(*db, std::string("SELECT 1 FROM ") + table + " LIMIT 0", {}, [](Row &) {});
+    }
+    if (write(*db, "UPDATE admin_safety SET phase=?,generation=?,proof=?"
+                   " WHERE singleton=1 AND phase=? AND generation=?",
+              {std::to_string(after.phase), std::to_string(after.generation), after.proof,
+               std::to_string(before.phase), std::to_string(before.generation)}) != 1)
+        return false;
+    if (starting)
+        write(*db, "UPDATE login SET sessionVersion=sessionVersion+1", {});
+    appendEvent(*db, event);
+    db->commit();
+    return true;
+}
+
+// Each batch holds the lock row until commit. A retry after restart starts at table zero.
+bool AdminDao::clearChatBatch(unsigned &table)
+{
+    constexpr auto size = sizeof(chatTables) / sizeof(chatTables[0]);
+    auto db = DatabaseConnectionPool::instance().acquire();
+    db->setAutoCommit(false);
+    int phase = -1;
+    read(*db, "SELECT phase FROM admin_safety WHERE singleton=1 FOR UPDATE", {},
+         [&](Row &r) { phase = r.getInt(1); });
+    if (phase != 2 || table >= size) throw std::runtime_error("Inactive chat cleanup");
+    const int changed = write(*db, std::string("DELETE FROM ") + chatTables[table] + " LIMIT 1000", {});
+    db->commit();
+    if (changed < 1000) ++table;
+    return table == size;
+}
+
 Page<Account> AdminDao::users(const std::string &query, int state, int offset, const std::string &id,
                               const Args *online)
 {

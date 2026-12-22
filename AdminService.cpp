@@ -3,6 +3,7 @@
 #endif
 #include "AdminService.h"
 #include "AdminAuth.h"
+#include "SafetyMode.h"
 #include "PasswordRecovery.h"
 #include "EncryptUtil.h"
 #include "AdminDao.h"
@@ -65,6 +66,120 @@ void require(bool ok)
 {
     if (!ok)
         throw 400;
+}
+// Admin commands and cleanup batches run on the single admin executor.
+AdminSafetyModel safety;
+SafetyChallenge challenge;
+std::string keyPath;
+std::mutex statusMutex;
+Value publicStatus;
+bool cleanupError = false;
+unsigned cleanupTable = 0;
+void publishSafety()
+{
+    Value data;
+    data["generation"] = Json::UInt64(safety.generation);
+    data["proof"] = safety.proof;
+    data["blocked"] = safety.phase != 0;
+    std::lock_guard<std::mutex> lock(statusMutex);
+    publicStatus = data;
+}
+Value statusSnapshot()
+{
+    std::lock_guard<std::mutex> lock(statusMutex);
+    return publicStatus;
+}
+void cleanup()
+{
+    if (safety.phase != 2) return;
+    try {
+        if (!AdminDao::clearChatBatch(cleanupTable)) {
+            worker->runAfter(0.05, cleanup);
+            return;
+        }
+        auto done = safety;
+        done.phase = 1;
+        if (!AdminDao::transition(safety, done, {"", "safetyCleared", "system", "", "", nowMs()}))
+            throw std::runtime_error("Cleanup state conflict");
+        safety = done;
+        cleanupError = false;
+    } catch (...) {
+        cleanupError = true;
+        LOG_ERROR << "Chat cleanup stopped; safety lock retained";
+    }
+}
+void safetyFields(Value &out)
+{
+    out["phase"] = safety.phase;
+    out["generation"] = Json::UInt64(safety.generation);
+    out["cleanupError"] = cleanupError;
+}
+void safetyCommand(const std::string &action, const Value &q, const std::string &cookie)
+{
+    const auto now = nowMs();
+    if (action == "safetyStatus") return;
+    if (action == "safetyStart") {
+        if (safety.phase != 0 || !challenge.consume(cookie, field(q, "ticket"))) throw 409;
+        AdminSafetyModel next;
+        next.phase = 2;
+        next.generation = (std::max)(now, safety.generation + 1);
+        try { next.proof = signGeneration(keyPath, next.generation); }
+        catch (...) { throw 424; }
+        if (!safetyGate.close()) throw 503;
+        try {
+            if (!AdminDao::transition(safety, next, {"", "safetyStart", owner, "", "", now}))
+                throw 409;
+        } catch (...) {
+            // A connection failure during COMMIT can leave the result uncertain.
+            // Never reopen unless MySQL confirms that the lock did not commit.
+            safety = AdminDao::safety();
+            publishSafety();
+            if (safety.phase == 0) safetyGate.open();
+            else {
+                ChatWSServer::disconnectForSafety();
+                cleanupError = safety.phase == 2;
+            }
+            throw;
+        }
+        safety = next;
+        publishSafety();
+        cleanupError = false;
+        cleanupTable = 0;
+        ChatWSServer::disconnectForSafety();
+        worker->queueInLoop(cleanup);
+        return;
+    }
+    if (action == "safetyRetry") {
+        if (!cleanupError || safety.phase != 2) throw 409;
+        safety = AdminDao::safety();
+        cleanupError = false;
+        cleanupTable = 0;
+        worker->queueInLoop(cleanup);
+        return;
+    }
+    if (action != "safetyPrepare" && action != "safetyStop") throw 400;
+    challenge = {};
+    while (!failures.empty() && failures.front() + 300000 < now) failures.pop_front();
+    if (failures.size() >= 6) throw 429;
+    const auto pwd = field(q, "password");
+    if (pwd.empty() || pwd.size() > 512 ||
+        !passwordMatches(pwd, field(config, "salt"), field(config, "hash"))) {
+        failures.push_back(now);
+        AdminDao::event({"", "safetyDenied", owner, "", "", now});
+        throw 422;
+    }
+    if (action == "safetyPrepare") {
+        if (safety.phase != 0) throw 409;
+        challenge = {randomSession(), cookie, SafetyChallenge::Clock::now()};
+        return;
+    }
+    if (safety.phase != 1) throw 409;
+    auto next = safety;
+    next.phase = 0;
+    if (!AdminDao::transition(safety, next, {"", "safetyStop", owner, "", "", now})) throw 409;
+    safety = next;
+    publishSafety();
+    safetyGate.open();
 }
 Value accountJson(const Account &a, const std::vector<std::string> &names)
 {
@@ -210,6 +325,7 @@ void handle(const Value &q, const std::string &cookie, const Callback &cb)
                 throw 401;
             throw;
         }
+        challenge = {};
         session = fresh;
         failures.clear();
         idleUntil = now + 1800000;
@@ -220,12 +336,20 @@ void handle(const Value &q, const std::string &cookie, const Callback &cb)
         throw 401;
     if (action == "logout")
     {
+        challenge = {};
         session.clear();
         AdminDao::event({"", "signout", owner, "", "", now});
         return reply(cb, 200, out, "; Max-Age=0");
     }
     if (action != "me" && q["interactive"] == true)
         idleUntil = now + 1800000;
+    if (action.rfind("safety", 0) == 0) {
+        safetyCommand(action, q, cookie);
+        safetyFields(out);
+        if (action == "safetyPrepare") out["ticket"] = challenge.token;
+        return reply(cb, 200, out);
+    }
+    if (action == "me" || action == "overview" || action == "pulse") safetyFields(out);
     const int page = q["page"].isInt() ? q["page"].asInt() : 1;
     require(page > 0 && page <= 100000000);
     const int offset = (page - 1) * 20;
@@ -365,6 +489,8 @@ void handle(const Value &q, const std::string &cookie, const Callback &cb)
 }
 } // namespace
 
+Json::Value safetyStatus() { return statusSnapshot(); }
+
 void activity(const std::string &account)
 {
     if (!worker || account.empty())
@@ -400,9 +526,38 @@ void recordLogin(const std::string &account, int code)
 
 void install()
 {
+    // Load even if the admin listener is disabled. Restarting cannot lift a lock.
+    safety = AdminDao::safety();
+    if (safety.phase != 0) safetyGate.close();
+    publishSafety();
+    using namespace drogon;
+    app().registerHandler("/api/safety/status", [](const HttpRequestPtr &, Callback &&cb) {
+        reply(cb, 200, statusSnapshot());
+    }, {Post});
+    app().registerPreHandlingAdvice([](const HttpRequestPtr &req, AdviceCallback &&reject,
+                                       AdviceChainCallback &&proceed) {
+        if (req->path() == "/api/safety/status" ||
+            (req->path() == "/api/admin/v1" && req->localAddr().toPort() == 5556))
+            return proceed();
+        auto lease = safetyGate.enter();
+        if (!lease) {
+            auto state = statusSnapshot();
+            state["code"] = 107;
+            auto resp = HttpResponse::newHttpJsonResponse(state);
+            if (req->path() != "/api/user/login") resp->setStatusCode(static_cast<HttpStatusCode>(423));
+            resp->addHeader("Cache-Control", "no-store");
+            return reject(resp);
+        }
+        req->attributes()->insert("app-lease", lease);
+        proceed();
+    });
+    app().registerPostHandlingAdvice([](const HttpRequestPtr &req, const HttpResponsePtr &) {
+        req->attributes()->erase("app-lease");
+    });
     auto path = std::getenv("BIGCHAT_ADMIN_CONFIG");
     if (!path || !*path)
         return;
+    keyPath = (std::filesystem::path(path).parent_path() / "safety-signing.pem").string();
     std::ifstream in(path);
     Json::CharReaderBuilder parser;
     std::string parseError;
@@ -417,6 +572,7 @@ void install()
     static trantor::EventLoopThread executor("admin");
     executor.run();
     worker = executor.getLoop();
+    if (safety.phase == 2) worker->queueInLoop(cleanup);
     worker->queueInLoop(maintenance);
     worker->runEvery(15.0, maintenance);
     drogon::app().addListener("127.0.0.1", 5556);

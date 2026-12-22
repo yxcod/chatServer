@@ -28,7 +28,8 @@ export type EventRow = {
 }
 export type Page<T> = { rows: T[]; total: number }
 export type Detail = Page<Account> & { history: Page<EventRow>; logins: Page<EventRow> }
-export type Pending = { pendingCount: number; latestAccount?: string }
+export type SafetyState = { phase: number; generation: number; cleanupError: boolean }
+export type Pending = SafetyState & { pendingCount: number; latestAccount?: string }
 export type Recovery = { id: string; account: string; expires: number }
 export type Stats = Pending & {
   total: number
@@ -71,7 +72,9 @@ export async function request<T>(action: string, fields: Record<string, unknown>
       401: action === 'login' ? '账号、密码或动态码不正确，请使用新的验证码' : '会话已过期，请重新登录',
       403: '管理入口未授权，请检查站点和代理配置',
       404: '找不到此账号或管理接口',
-      409: '账号状态已变更，请刷新详情后重试',
+      422: '管理员密码错误，请重新输入',
+      424: '签名密钥缺失或不匹配，未开启安全模式',
+      409: action.startsWith('safety') ? '确认已过期或状态已改变，请刷新后重试' : '账号状态已变更，请刷新详情后重试',
       410: '安全码已失效，请刷新申请列表',
       423: '用户当前在线，请先强制下线，再重新打开账号详情',
       429: '登录尝试过多，请五分钟后再试',
@@ -97,6 +100,10 @@ const dateFormat = new Intl.DateTimeFormat('zh-CN', {
 export const date = (ms: number) => (ms ? dateFormat.format(ms).replaceAll('/', '-') : '暂无记录')
 export const stateName = (state: number) => ['正常', '已封禁', '已注销'][state] ?? '未知'
 export const labels: Record<string, string> = {
+  safetyStart: '开启安全模式',
+  safetyCleared: '服务器聊天记录清理完成',
+  safetyStop: '关闭安全模式',
+  safetyDenied: '安全模式密码校验失败',
   ban: '封禁账号',
   unban: '解除封禁',
   kick: '强制下线',

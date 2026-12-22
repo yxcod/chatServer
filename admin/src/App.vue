@@ -2,6 +2,7 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import {
   Bell,
+  ShieldAlert,
   MessagesSquare,
   LayoutDashboard,
   UsersRound,
@@ -32,6 +33,7 @@ import {
   stateName,
   labels,
   type Stats,
+  type SafetyState,
   type Pending,
   type Recovery,
   type Account,
@@ -39,8 +41,10 @@ import {
   type Page,
   type Detail,
 } from './api'
+import Safety from './Safety.vue'
 import Chart from './Chart.vue'
 const subtitles: Record<string, string> = {
+  safety: '全站登录控制与聊天记录清理',
   recovery: '仅显示有效申请 · 请先核实账号归属，再向用户提供安全码',
   users: '查询账号资料，管理登录会话与封禁状态',
   overview: '用户增长与在线情况 · 北京时间',
@@ -56,6 +60,7 @@ const nav = [
   { key: 'penalty', title: '处罚记录', icon: ShieldBan },
   { key: 'login', title: '登录日志', icon: KeyRound },
   { key: 'audit', title: '操作审计', icon: ScrollText },
+  { key: 'safety', title: '安全模式', icon: ShieldAlert },
   { key: 'monitor', title: '服务监控', icon: MonitorDot },
 ]
 const current = ref('users'),
@@ -118,11 +123,26 @@ let seq = 0,
   timer: number,
   toastTimer: number,
   lastAction = Date.now()
-const pending = ref<Pending>({ pendingCount: 0 })
+const security = ref<SafetyState>()
+function safetyChanged(data: SafetyState) {
+  security.value = { phase: data.phase, generation: data.generation, cleanupError: data.cleanupError }
+  if (data.phase && pending.value.pendingCount) pending.value = { pendingCount: 0 }
+}
+function safetyBusy(value: boolean) {
+  if (value) {
+    ++seq
+    loading.value = false
+    error.value = ''
+    lastAction = Date.now()
+  }
+  saving.value = value
+}
+const pending = ref<Pick<Pending, 'pendingCount' | 'latestAccount'>>({ pendingCount: 0 })
 const recoveries = ref<Recovery[]>([])
 const revealed = ref<{ id: string; code: string }>()
 let hideTimer: number
 function updateNotice(data: Pending) {
+  if (data.phase != null) safetyChanged(data)
   pending.value = { pendingCount: data.pendingCount || 0, latestAccount: data.latestAccount }
 }
 async function checkNotice() {
@@ -164,6 +184,7 @@ function visibilityChanged() {
   else checkNotice()
 }
 function clear() {
+  security.value = undefined
   conceal()
   pending.value = { pendingCount: 0 }
   recoveries.value = []
@@ -225,7 +246,10 @@ async function refresh(auto = false): Promise<void> {
   try {
     const interactive = !auto
     if (interactive) lastAction = Date.now()
-    if (key === 'users') {
+    if (key === 'safety') {
+      const data = await request<SafetyState>('safetyStatus', { interactive })
+      if (seq === token) safetyChanged(data)
+    } else if (key === 'users') {
       const [data, s] = await Promise.all([
         request<Page<Account>>('users', {
           query: filter.value,
@@ -405,7 +429,7 @@ onMounted(async () => {
       return
     }
     elapsed += 5
-    if (current.value === 'monitor' || (current.value === 'overview' && elapsed % 30 === 0) ||
+    if ((current.value === 'safety' && security.value?.phase === 2) || current.value === 'monitor' || (current.value === 'overview' && elapsed % 30 === 0) ||
         (current.value === 'recovery' && elapsed % 15 === 0)) refresh(true)
     else if (elapsed % 15 === 0) checkNotice()
   }, 5000)
@@ -492,6 +516,9 @@ onUnmounted(() => {
         <button @click="refresh()" :disabled="loading"><RefreshCw :class="{ spin: loading }" />刷新</button>
       </header>
       <article>
+        <button v-if="security?.phase && current !== 'safety'" class="notice safety-warning" @click="go('safety')">
+          <ShieldAlert :size="18" />安全模式已开启 · 全站禁止登录
+        </button>
         <button v-if="pending.pendingCount && current !== 'recovery'" class="notice" @click="go('recovery')">
           <Bell :size="18" /><span>{{ pending.latestAccount }} 申请了找回密码安全码 · 待处理 {{ pending.pendingCount }} 条</span>
           <ChevronRight :size="17" />
@@ -508,7 +535,10 @@ onUnmounted(() => {
             <i><component :is="c.icon" /></i><small>{{ c.sub }}</small>
           </section>
         </div>
-        <template v-if="current === 'overview'">
+        <template v-if="current === 'safety'">
+          <Safety v-if="security" :state="security" @changed="safetyChanged" @failed="fail" @busy="safetyBusy" />
+        </template>
+        <template v-else-if="current === 'overview'">
           <div class="charts">
             <section>
               <h3>新增注册 <small>近 7 天</small></h3>

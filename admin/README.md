@@ -1,6 +1,6 @@
 # 全信管理中心 · 第一阶段
 
-管理网页和 C++ 接口随同一个 chatServer 提交交付。当前版本只配置一个独立超级管理员，同时允许一个管理会话。首次登录后默认进入用户管理。无需重新安装 Flutter 客户端。
+管理网页和 C++ 接口随同一个 chatServer 提交交付。当前版本只配置一个独立超级管理员，同时允许一个管理会话。首次登录后默认进入用户管理。安全模式的本地记录同步需要配套的新版 Flutter 客户端。
 
 ## 1. 准备数据库
 
@@ -17,7 +17,8 @@ SELECT COUNT(*) FROM groupMember WHERE isQuit=0;
 1. 依赖现有 login.id、userAccount、isBan 和 sessionVersion。仅当缺少 sessionVersion 时先执行 [single_active_session.sql](../sql/single_active_session.sql)。
 2. 依赖 userinfo.userId、userName、nickName、region、signature 和毫秒 createTime。仅当缺少 region 时执行 [user_profile_region.sql](../sql/user_profile_region.sql)。确认 login.userAccount 与 userinfo.userName 的比较规则兼容，账号表使用 InnoDB，连接支持 utf8mb4。
 3. 执行 [admin_phase1.sql](../sql/admin_phase1.sql) 全文。该脚本新增 admin_ban、admin_event、admin_activity、admin_online 四张 InnoDB 表，支持重复执行，不修改已有业务表。仅在空白管理表或相同定义下使用，CREATE IF NOT EXISTS 不会升级同名旧表。查询使用 MySQL 8 的 utf8mb4_0900_ai_ci 排序规则。
-4. 应用数据库用户需要对管理表读写、对 login 读写和对资料、好友、群成员表读权限。上线前使用隔离测试库确认字段及权限。
+4. 新版 ChatServer 在启动时读取安全模式状态，必须先执行 [admin_safety.sql](../sql/admin_safety.sql) 全文。重复执行不会关闭已开启的模式。
+5. 应用数据库用户需要对管理表读写、对 login 读写和对资料、好友、群成员表读权限。上线前使用隔离测试库确认字段及权限。
 
 ## 2. Windows 编译与管理员初始化
 
@@ -102,3 +103,22 @@ SELECT login_id,expires_ms FROM admin_ban WHERE expires_ms>0 ORDER BY expires_ms
 2. 管理中心可见时约每 15 秒检查申请，也可以手动刷新「安全码申请」。先核实账号归属，再点击「查看安全码」，15 秒后自动隐藏。「操作审计」记录查看动作，不保存安全码。
 3. 用户输入 4 位码和新密码提交。安全码从首次申请起 15 分钟有效，输错 5 次后需等到原有效期结束。验证通过即消耗，写入冲突时需要重新申请。改密成功后旧会话失效。
 4. 申请与安全码仅保存在单个 ChatServer 进程内，服务重启后需要重新申请。多实例部署前需改成共享存储。使用 sh tests/password_recovery.sh 检查时限、限次和并发消费。
+
+## 安全模式
+
+适用于单实例 ChatServer。先在应用库执行 sql/admin_safety.sql，再编译部署服务端、管理网页和 App。初始化只新增状态行，不开启安全模式。上线前检查下列语句，应返回 7 张表。服务账号需要这些表的 SELECT 和 DELETE 权限，login、admin_event 和 admin_safety 需要支持事务。既有库缺失 private_chat_history_visibility 或 voiceTranscription 时，分别执行 sql/private_chat_history_visibility.sql 或 sql/voice_transcription.sql，已有表不要重建。
+
+```sql
+SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES
+ WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN
+ ('chatrecord','conversations','private_chat_history_visibility','groupMessage',
+  'groupMsgRead','groupConversations','voiceTranscription');
+SELECT phase, generation FROM admin_safety WHERE singleton=1;
+```
+
+将配套的 safety-signing.pem 经受保护的通道放到 BIGCHAT_ADMIN_CONFIG 指向的管理员配置文件旁边。只授权服务账号及管理员读取，不得复制到 dist、仓库或日志。私钥与 App 内置的公钥配对，换密钥需同步更新客户端公钥和服务端公钥指纹，并考虑此前签名的兼容性。签名仅用于确认历史清理批次，正式网络仍需 HTTPS 和 WSS。自定义 App 白名单需放行 POST /api/safety/status。管理端仍使用原有 /api/admin/v1。
+
+- 已登录管理员进入「安全模式」，重新输入管理员密码。服务端生成绑定当前管理会话、两分钟内有效的一次性确认凭据。至少等待 10 秒，阅读风险并明确确认后才执行。正式环境请勿用开启操作测试连通性。
+- 服务端暂停 App 访问并等待在途操作结束。全站锁定、所有用户会话失效和操作审计同时提交。清理期间 phase=2，每次最多删除 1000 行，异常保持锁定并可在管理页继续清理，重启自动续跑。服务器清理完成后 phase=1。管理员再次输入密码主动关闭后 phase=0。个人封禁、注销状态和其他业务数据不变。
+- 清理范围包括私聊、群聊、消息引用、会话摘要、已读未读状态和聊天语音转写，以及新版 App 的聊天快照、消息缓存、隐藏记录和局域网快传记录索引。保留非聊天数据和独立媒体、附件、另存文件。此操作不涉及系统相册、备份或已送达的系统通知。操作审计记录开启、服务器清理完成和关闭。
+- 服务端完成仅代表服务器记录已清理。旧版 App 和断网设备无法实时清理。历史批次在关闭后仍然保留，新版 App 在启动、恢复联网、收到下线通知或登录时校验签名并补清。请勿删除状态行、手动回写旧批次或回退到不支持安全模式的服务端。

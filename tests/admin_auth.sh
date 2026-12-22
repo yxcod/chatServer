@@ -6,9 +6,23 @@ trap 'rm -rf "$tmp"' EXIT
 ssl=${OPENSSL_PREFIX:-/opt/homebrew/opt/openssl@3}
 ${CXX:-c++} -std=c++17 -I. -I"$ssl/include" -L"$ssl/lib" -x c++ - -lcrypto -o "$tmp/check" <<'CPP'
 #include "AdminAuth.h"
+#include "SafetyMode.h"
 #include <cassert>
 using namespace consoleapp;
 int main(){
+    const auto clock = SafetyChallenge::Clock::now();
+    SafetyChallenge challenge{"ticket","session",clock};
+    assert(!challenge.consume("session","ticket",clock+std::chrono::milliseconds(9999)));
+    assert(!challenge.consume("other","ticket",clock+std::chrono::seconds(10)));
+    assert(challenge.consume("session","ticket",clock+std::chrono::seconds(10)));
+    assert(!challenge.consume("session","ticket",clock+std::chrono::seconds(11)));
+    challenge={"ticket","session",clock};
+    assert(!challenge.consume("session","ticket",clock+std::chrono::minutes(2)));
+    SafetyGate gate;
+    assert(gate.enter());
+    assert(gate.close() && !gate.enter());
+    gate.open();
+    assert(gate.enter());
     // Public RFC 6238 SHA-1 test vectors truncated to six digits.
     std::string key="12345678901234567890";
     assert(totp(key,59/30)=="287082");
