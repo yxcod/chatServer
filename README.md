@@ -71,3 +71,7 @@ unique within that scope. Each record contains `id`, `at` (Unix milliseconds),
 `mode`, `outcome`, `opponent`, `mine`, `rival`, `score` and `detail`.
 The endpoint backs up personal match summaries reported by the app. No chat,
 avatars or game inputs are needed. These summaries are unsuitable for ranking.
+
+## 全信管理中心
+
+[第一阶段启用指南](admin/README.md) 包含 MySQL 迁移、Windows 管理员配置、HTTPS 站点和验证步骤。未配置 BIGCHAT_ADMIN_CONFIG 时管理入口和统计任务默认关闭。

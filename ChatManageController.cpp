@@ -1,4 +1,6 @@
 #include "ChatManageController.h"
+#include "AdminService.h"
+#include <shared_mutex>
 #include "FriendRelationDao.h"
 #include "GameRoomService.h"
 #include "GamePresence.h"
@@ -30,6 +32,7 @@ enum Lane { Chat, Room, Stream, Pending };
 struct Identity {
     Lane lane = Chat;
     std::string user;
+    std::string canonical;
 };
 struct GameLink {
     bool udp = false;
@@ -41,6 +44,7 @@ struct GameLink {
 std::unordered_map<std::string, std::array<GameLink, 2>> gameLinks;
 
 GamePresence gamePresence;
+std::shared_mutex handshakeGate;
 
 void revokeLinks(const std::string& user) {
     auto it = gameLinks.find(user);
@@ -498,7 +502,40 @@ ChatWSServer* ChatWSServer::GetInstance()
     return instance_;
 }
 
-void ChatWSServer::closeConnectionByUser(const std::string& userName)
+std::vector<std::string> ChatWSServer::onlineAccounts()
+{
+    std::unordered_set<std::string> names;
+    {
+        std::lock_guard<std::mutex> lock(connMutex);
+        for (const auto& item : onlineUsers) {
+            if (!item.second || !item.second->connected()) continue;
+            const auto id = item.second->getContext<Identity>();
+            if (id) names.insert(id->canonical);
+        }
+    }
+    std::vector<std::string> result(names.begin(), names.end());
+    std::sort(result.begin(), result.end());
+    return result;
+}
+
+void ChatWSServer::revokeAccount(const std::string& account)
+{
+    // Wait for handshakes which passed DB validation before the version bump.
+    // The transaction has already released its connection at this point.
+    std::vector<std::string> aliases;
+    {
+        std::unique_lock<std::shared_mutex> gate(handshakeGate);
+        std::lock_guard<std::mutex> lock(connMutex);
+        for (const auto& item : onlineUsers) {
+            if (!item.second) continue;
+            const auto id = item.second->getContext<Identity>();
+            if (id && id->canonical == account) aliases.push_back(item.first);
+        }
+    }
+    for (const auto& alias : aliases) closeConnectionByUser(alias, true);
+}
+
+void ChatWSServer::closeConnectionByUser(const std::string& userName, bool invalidate)
 {
     WebSocketConnectionPtr connection;
     GamePresence::Viewers viewers;
@@ -514,6 +551,11 @@ void ChatWSServer::closeConnectionByUser(const std::string& userName)
         }
     }
     if (!connection) return;
+    if (invalidate && connection->connected()) {
+        Json::Value event;
+        event["type"]="sessionInvalidated";
+        connection->send(jsonString(event));
+    }
     refreshProfiles(viewers, userName);
     if (connection->connected()) connection->shutdown();
     broadcastPresence(userName, false);
@@ -735,9 +777,11 @@ void ChatWSServer::handleNewConnection(const HttpRequestPtr& req,
         return;
     }
     const std::string userName = req->getParameter("userName");
+    std::shared_lock<std::shared_mutex> handshake(handshakeGate);
+    std::string canonical;
     const auto token = chatTokenUtil().extractBearerToken(req);
     const auto payload = token.has_value()
-        ? chatTokenUtil().parsePayload(*token)
+        ? chatTokenUtil().parsePayload(*token, &canonical)
         : std::unordered_map<std::string, std::string>{};
     const auto userIt = payload.find("userId");
     if (userName.empty() || userIt == payload.end() || userIt->second != userName)
@@ -753,7 +797,7 @@ void ChatWSServer::handleNewConnection(const HttpRequestPtr& req,
     // 记录当前实例指针
     instance_ = this;
 
-    conn->setContext(std::make_shared<Identity>(Identity{Chat, userName}));
+    conn->setContext(std::make_shared<Identity>(Identity{Chat, userName, canonical}));
     WebSocketConnectionPtr previousConnection;
     GamePresence::Viewers viewers;
     {
@@ -767,6 +811,7 @@ void ChatWSServer::handleNewConnection(const HttpRequestPtr& req,
         revokeLinks(userName);
         onlineUsers[userName] = conn;
     }
+    handshake.unlock();
     refreshProfiles(viewers, userName);
 
     if (previousConnection && previousConnection->connected())
@@ -809,6 +854,8 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
         return;
     }
     const std::string msgType = jsonMsg["type"].asString();
+    if ((msgType == "chat" || msgType == "groupChat" || msgType == "gameRoom") &&
+        !connectedUserName(conn).empty()) consoleapp::activity(identity->user);
     if (msgType == "gameGrant") {
         issueGrant(conn, jsonMsg);
         return;

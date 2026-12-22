@@ -46,3 +46,11 @@ config.json
 Desktop.ini
 .DS_Store
 *.swp
+
+# BigChat management console
+/admin/node_modules/
+/admin/dist/
+/admin/test-results/
+/admin/playwright-report/
+/AdminBuild.generated.h
+/admin.local.json

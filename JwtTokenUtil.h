@@ -44,14 +44,14 @@ public:
      * @param token 待验证的 Token 字符串
      * @return true = 有效（签名正确 + 未过期），false = 无效
      */
-    bool verifyToken(const std::string& token);
+    bool verifyToken(const std::string& token, std::string* canonical = nullptr);
 
     /**
      * 解析 Token 中的载荷数据
      * @param token 待解析的 Token
      * @return 载荷键值对（仅当 Token 有效时返回完整数据，无效时返回空）
      */
-    std::unordered_map<std::string, std::string> parsePayload(const std::string& token);
+    std::unordered_map<std::string, std::string> parsePayload(const std::string& token, std::string* canonical = nullptr);
 
     /**
      * 从 Token 中解析用户ID（登录场景快捷方法）

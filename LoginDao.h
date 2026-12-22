@@ -28,7 +28,7 @@ public:
     std::uint64_t createSession(const std::string& account) const;
 
     bool isSessionActive(const std::string& account,
-        std::uint64_t sessionVersion) const;
+        std::uint64_t sessionVersion, std::string* canonical = nullptr) const;
 
     int changePassword(const std::string& account,
         const std::string& newPassword);

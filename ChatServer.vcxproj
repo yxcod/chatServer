@@ -208,6 +208,12 @@
     <ClCompile Include="Logger.cpp">
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
+    <ClCompile Include="AdminDao.cpp">
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <ClCompile Include="AdminService.cpp">
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
     <ClCompile Include="LoginDao.cpp" />
     <ClCompile Include="LoginModel.cpp" />
     <ClCompile Include="MerchantReviewDao.cpp" />
@@ -312,6 +318,10 @@
     <ClInclude Include="ImageControl.h" />
     <ClInclude Include="JwtTokenUtil.h" />
     <ClInclude Include="Logger.h" />
+    <ClInclude Include="AdminModel.h" />
+    <ClInclude Include="AdminAuth.h" />
+    <ClInclude Include="AdminDao.h" />
+    <ClInclude Include="AdminService.h" />
     <ClInclude Include="LoginDao.h" />
     <ClInclude Include="LoginModel.h" />
     <ClInclude Include="MerchantReviewCommentModel.h" />
@@ -345,6 +355,9 @@
     <ClInclude Include="UserSpaceService.h" />
     <ClInclude Include="GamePresence.h" />
   </ItemGroup>
+  <Target Name="AdminBuildRevision" BeforeTargets="ClCompile">
+    <Exec Command="call &quot;$(ProjectDir)admin\revision.cmd&quot;" />
+  </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>

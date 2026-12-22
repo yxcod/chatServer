@@ -112,7 +112,7 @@ std::uint64_t LoginDao::createSession(const std::string& account) const
 }
 
 bool LoginDao::isSessionActive(const std::string& account,
-    std::uint64_t sessionVersion) const
+    std::uint64_t sessionVersion, std::string* canonical) const
 {
     if (account.empty() || sessionVersion == 0) return false;
     auto con = Logger::GetInstance().createConnection();
@@ -120,12 +120,14 @@ bool LoginDao::isSessionActive(const std::string& account,
     {
         std::unique_ptr<sql::PreparedStatement> statement(
             con->prepareStatement(
-                "SELECT 1 FROM login WHERE userAccount = ? "
+                "SELECT userAccount FROM login WHERE userAccount = ? "
                 "AND isBan = 0 AND sessionVersion = ? LIMIT 1"));
         statement->setString(1, account);
         statement->setUInt64(2, sessionVersion);
         std::unique_ptr<sql::ResultSet> result(statement->executeQuery());
-        return result->next();
+        if (!result->next()) return false;
+        if (canonical) *canonical = result->getString(1);
+        return true;
     }
     catch (...)
     {

@@ -1,0 +1,87 @@
+# 全信管理中心 · 第一阶段
+
+管理网页和 C++ 接口随同一个 chatServer 提交交付。当前版本只配置一个独立超级管理员，同时允许一个管理会话。首次登录后默认进入用户管理。无需重新安装 Flutter 客户端。
+
+## 1. 准备数据库
+
+先备份应用数据库，在 MySQL 8 的应用库执行以下检查。
+
+```sql
+SELECT VERSION(), DATABASE();
+SHOW COLUMNS FROM login;
+SHOW COLUMNS FROM userinfo;
+SELECT COUNT(*) FROM friendrelation WHERE status=1;
+SELECT COUNT(*) FROM groupMember WHERE isQuit=0;
+```
+
+1. 依赖现有 login.id、userAccount、isBan 和 sessionVersion。仅当缺少 sessionVersion 时先执行 [single_active_session.sql](../sql/single_active_session.sql)。
+2. 依赖 userinfo.userId、userName、nickName、region、signature 和毫秒 createTime。仅当缺少 region 时执行 [user_profile_region.sql](../sql/user_profile_region.sql)。确认 login.userAccount 与 userinfo.userName 的比较规则兼容，账号表使用 InnoDB，连接支持 utf8mb4。
+3. 执行 [admin_phase1.sql](../sql/admin_phase1.sql) 全文。该脚本新增 admin_ban、admin_event、admin_activity、admin_online 四张 InnoDB 表，支持重复执行，不修改已有业务表。仅在空白管理表或相同定义下使用，CREATE IF NOT EXISTS 不会升级同名旧表。查询使用 MySQL 8 的 utf8mb4_0900_ai_ci 排序规则。
+4. 应用数据库用户需要对管理表读写、对 login 读写和对资料、好友、群成员表读权限。上线前使用隔离测试库确认字段及权限。
+
+## 2. Windows 编译与管理员初始化
+
+在 Windows 的 chatServer 仓库根目录确认 git status 和 git rev-parse --short HEAD。使用 Visual Studio 2022 重新生成 Release x64。构建目标调用 admin/revision.cmd 生成本地版本头文件，Git 需要在构建进程 PATH 中。未取得版本时显示 unknown，已跟踪文件存在改动时追加 -dirty。部署新可执行文件前检查没有进行中的通话或对局，安排维护窗口。
+
+使用 Python 3 在受保护的终端创建管理员配置。示例路径所在目录需提前创建，位于仓库、程序工作目录和静态站点之外。Windows 上用 NTFS 权限只允许运维人员和 ChatServer 服务账号访问，避免把配置文件或验证码密钥发到聊天、日志及 Git。
+
+```powershell
+py -3 admin/setup.py D:\BigChatSecrets\admin.local.json
+$env:BIGCHAT_ADMIN_CONFIG = 'D:\BigChatSecrets\admin.local.json'
+```
+
+输入完整站点源地址（例如 https://admin.example.com，非标准端口需要包含端口）、管理员名和密码。将终端仅显示一次的密钥手动加入验证器，选择 TOTP、6 位、30 秒、SHA1。保持服务器和手机时间同步。脚本拒绝覆盖已有文件。换密码或更换验证器时生成新文件、切换环境变量并重启服务，旧会话随之失效。
+
+从设置环境变量的同一进程启动 ChatServer。若作为 Windows 服务运行，需在服务环境中持久配置同一变量。未设置变量时管理功能不启动，已有聊天接口照常可用。无效配置会导致启动报错，部署前请在测试环境验证。管理功能开启时 127.0.0.1:5556 必须可用。公网 5555 的管理请求会被拒绝。
+
+## 3. 构建网页和配置 HTTPS
+
+使用 Node.js 22.20 或兼容版本。在 admin 目录执行以下命令。
+
+```powershell
+npm ci
+npm run build
+```
+
+只发布 dist 的内容到独立站点根目录。前端运行时不需要 Node.js。不要将仓库、配置、测试输出或 C++ 工作目录作为站点根目录。优先使用 VPN 或网关白名单限制访问。示例 Caddyfile 如下，请替换域名和静态目录。只代理指定路径，保留浏览器 Origin，不要由代理覆盖 Origin，不记录请求体和 Cookie。
+
+```caddyfile
+admin.example.com {
+    header {
+        Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        X-Content-Type-Options nosniff
+        Referrer-Policy no-referrer
+    }
+    handle /api/admin/v1 {
+        request_body {
+            max_size 4KB
+        }
+        reverse_proxy 127.0.0.1:5556
+    }
+    handle {
+        root * D:/BigChatAdmin/dist
+        file_server
+    }
+}
+```
+
+访问管理域名，确认首次显示登录页。使用专用测试账号检查详情、强制下线、临时封禁、解封、注销保护和审计。核对服务监控显示的提交与 Windows 检出的一致。管理登录限 5 分钟内 6 次失败，同一动态码时间步仅可成功一次。闲置 30 分钟或最长 8 小时后重新登录。自动刷新不续期。
+
+## 4. 统计与操作口径
+
+- 累计注册按 login 行数统计，包含已注销、已封禁和缺失用户资料的账号。今日新增和七日趋势按 userinfo.createTime 统计。时区为北京时间。
+- 当前在线取有效聊天连接，按数据库账号去重。近 5 分钟和今日活跃使用登录成功、有效鉴权请求、聊天及游戏房间操作，每约 15 秒合并写入。后台重连可能计入，纯心跳不作为单独行为。历史活跃与登录日志从启用后开始收集。中断前未刷新的活动可能丢失。
+- 在线人数每分钟留一个样本，概览显示最近一小时，暂停采集时不会补造样本。监控页每 5 秒更新，CPU 从第二次采样起显示。磁盘指进程工作目录所在卷。
+- 强制下线、封禁、解封与自动到期都会使旧会话版本失效。处罚状态和审计在同一事务内提交。已注销账号不可操作。未设置自动期限的历史封禁需手动处理。下线影响聊天和关联游戏通道，无法撤销已签发的第三方通话凭证。
+- 每 15 秒扫描最多 100 个到期账号，服务重启后继续。若停用管理模块或回滚到旧版本，自动解封会暂停。停用前执行下方查询核对所有限时处罚，先通过管理页处理或保持定时任务运行。不要直接清空管理表或批量修改 isBan。
+- 用户登录事件异步记录，队列过载时可能丢弃并告警。登录事件保留约 90 天，在线快照约 7 天，按小时分批清理。处罚、审计和按账号的每日活跃数据当前持续保存，定期复核容量与留存需求。管理页面不展示私聊正文、附件、密码或令牌。
+
+```sql
+SELECT login_id,expires_ms FROM admin_ban WHERE expires_ms>0 ORDER BY expires_ms;
+```
+
+## 5. 回归验证
+
+- 仓库根目录执行 sh tests/admin_auth.sh 和 sh tests/windows_minmax.sh。前者需要 OpenSSL 开发文件。
+- sh tests/admin_dao.sh 仅用于隔离的本地 MySQL 8 测试实例，需将 mysql 放入 PATH，设置 TEST_MYSQL_SOCKET 和 JDBC_PREFIX（含 include、lib64 或 lib 的 Connector/C++ 安装目录），配置动态库搜索路径。测试使用本地测试 root 创建并清理独立临时库，不读取生产连接配置。
+- admin 目录执行 npm test，需本地 Google Chrome。测试使用模拟接口，覆盖桌面和窄屏的封禁、解封、强制下线及注销账号保护。

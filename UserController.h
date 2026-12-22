@@ -4,6 +4,7 @@
 #include <string>
 #include "UserInfoService.h"
 #include "UserLoginService.h"
+#include "AdminService.h"
 #include "AccountDeletionService.h"
 #include "JwtTokenUtil.h"
 using namespace drogon;
@@ -83,7 +84,9 @@ public:
 		std::string userAccount = (*json)["userName"].asString();
 		std::string password = (*json)["password"].asString();
 		UserLoginService login;
-		callback(HttpResponse::newHttpJsonResponse(login.login(userAccount, password)));
+		auto result = login.login(userAccount, password);
+		consoleapp::recordLogin(userAccount, result["code"].asInt());
+		callback(HttpResponse::newHttpJsonResponse(result));
 	}
 	//获取用户信息
 	void getUserInfo(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& callback) {

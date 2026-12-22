@@ -1,4 +1,5 @@
 #include "JwtTokenUtil.h"
+#include "AdminService.h"
 #include "LoginDao.h"
 #include <openssl/hmac.h>   // HMAC-SHA256 签名
 #include <openssl/bio.h>    // Base64 编码解码
@@ -79,7 +80,7 @@ std::string JwtTokenUtil::generateToken(std::string userId, const std::string& d
  * “当前请求者是否是 Token 的真正所有者”—— 这需要你在业务层补充 “权限绑定校验”，而不是依赖 Token 本身。
  * 
  */
-bool JwtTokenUtil::verifyToken(const std::string& token) {
+bool JwtTokenUtil::verifyToken(const std::string& token, std::string* canonical) {
     // 分割 Token 为 Header.Payload.Signature（必须包含两个 "."）
     size_t firstDot = token.find('.');
     size_t secondDot = token.find('.', firstDot + 1);
@@ -137,7 +138,9 @@ bool JwtTokenUtil::verifyToken(const std::string& token) {
         const std::uint64_t version = std::stoull(payloadStr.substr(
             versionStart + versionMarker.size(),
             versionEnd - (versionStart + versionMarker.size())));
-        return LoginDao().isSessionActive(userName, version);
+        const bool valid = LoginDao().isSessionActive(userName, version, canonical);
+        if (valid) consoleapp::activity(userName);
+        return valid;
     }
     catch (...)
     {
@@ -148,11 +151,11 @@ bool JwtTokenUtil::verifyToken(const std::string& token) {
 /**
  * 解析 Token 中的载荷数据
  */
-std::unordered_map<std::string, std::string> JwtTokenUtil::parsePayload(const std::string& token) {
+std::unordered_map<std::string, std::string> JwtTokenUtil::parsePayload(const std::string& token, std::string* canonical) {
     std::unordered_map<std::string, std::string> payload;
 
     // 先验证 Token 有效性（无效则返回空）
-    if (!verifyToken(token)) {
+    if (!verifyToken(token, canonical)) {
         return payload;
     }
 

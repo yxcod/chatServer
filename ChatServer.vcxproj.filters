@@ -43,6 +43,18 @@
     <ClInclude Include="UserModel.h">
       <Filter>源文件\Model</Filter>
     </ClInclude>
+    <ClInclude Include="AdminModel.h">
+      <Filter>源文件</Filter>
+    </ClInclude>
+    <ClInclude Include="AdminAuth.h">
+      <Filter>源文件</Filter>
+    </ClInclude>
+    <ClInclude Include="AdminDao.h">
+      <Filter>源文件</Filter>
+    </ClInclude>
+    <ClInclude Include="AdminService.h">
+      <Filter>源文件</Filter>
+    </ClInclude>
     <ClInclude Include="LoginDao.h">
       <Filter>源文件\Mapper</Filter>
     </ClInclude>
@@ -228,6 +240,12 @@
     <ClInclude Include="VoiceTranscriptionModel.h"><Filter>源文件\Model</Filter></ClInclude>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="AdminDao.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="AdminService.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
     <ClCompile Include="LoginDao.cpp">
       <Filter>源文件\Mapper</Filter>
     </ClCompile>

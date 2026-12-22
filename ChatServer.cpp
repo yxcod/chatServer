@@ -1,6 +1,7 @@
 ﻿// ChatServer.cpp : 此文件包含 "main" 函数。程序执行将在此处开始并结束。
 
 #include "Logger.h"
+#include "AdminService.h"
 #include "CrashHandler.h"
 #include "UserController.h"
 #include "FilesController.h"
@@ -31,6 +32,7 @@ int main()
     {
         Logger::GetInstance().initMysSql();
         Logger::GetInstance().info("Database connection pool initialized");
+        consoleapp::install();
         Logger::GetInstance().initService();
         Logger::GetInstance().info("ChatServer stopped normally");
         return EXIT_SUCCESS;

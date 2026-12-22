@@ -1,0 +1,117 @@
+export type Account = {
+  id: string
+  uid: string
+  account: string
+  nick: string
+  region: string
+  signature: string
+  state: number
+  online: boolean
+  created: number
+  last: number
+  lastLogin: number
+  friends: number
+  groups: number
+  version: string
+  reason: string
+  expires: number
+}
+export type EventRow = {
+  id: string
+  kind: string
+  actor: string
+  account: string
+  at: number
+  reason: string
+  expires: number
+  code: number
+}
+export type Page<T> = { rows: T[]; total: number }
+export type Detail = Page<Account> & { history: Page<EventRow>; logins: Page<EventRow> }
+export type Stats = {
+  total: number
+  banned: number
+  deleted: number
+  active: number
+  recent: number
+  online: number
+  now: number
+  trend: number[]
+  history: { at: number; count: number }[]
+  cpu?: number
+  memory?: number
+  diskFree?: number
+  diskTotal?: number
+  revision: string
+  started: number
+  built: string
+}
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message)
+  }
+}
+export async function request<T>(action: string, fields: Record<string, unknown> = {}): Promise<T> {
+  const response = await fetch('/api/admin/v1', {
+    method: 'POST',
+    cache: 'no-store',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', 'X-BigChat-Admin': '1' },
+    body: JSON.stringify({ action, ...fields }),
+    signal: AbortSignal.timeout(15000),
+  })
+  if (!response.ok) {
+    const errors: Record<number, string> = {
+      400: '请检查输入内容',
+      401: action === 'login' ? '账号、密码或动态码不正确，请使用新的验证码' : '会话已过期，请重新登录',
+      403: '管理入口未授权，请检查站点和代理配置',
+      404: '找不到此账号或管理接口',
+      409: '账号状态已变更，请刷新详情后重试',
+      429: '登录尝试过多，请五分钟后再试',
+      500: '请求未完成，请检查服务端运行日志',
+      503: '服务繁忙，请稍后重试',
+    }
+    throw new ApiError(response.status, errors[response.status] || '管理服务不可用')
+  }
+  if (!response.headers.get('content-type')?.includes('application/json'))
+    throw new Error('尚未连接管理接口，请检查反向代理')
+  return response.json()
+}
+const dateFormat = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+})
+export const date = (ms: number) => (ms ? dateFormat.format(ms).replaceAll('/', '-') : '暂无记录')
+export const stateName = (state: number) => ['正常', '已封禁', '已注销'][state] ?? '未知'
+export const labels: Record<string, string> = {
+  ban: '封禁账号',
+  unban: '解除封禁',
+  kick: '强制下线',
+  expire: '到期解封',
+  view: '查看详情',
+  signin: '管理员登录',
+  signout: '管理员退出',
+  denied: '登录被拒绝',
+}
+export const result = (row: EventRow) =>
+  row.kind === 'login'
+    ? (
+        {
+          100: '登录成功',
+          101: '密码错误',
+          102: '账号不存在',
+          103: '账号封禁',
+          104: '账号注销',
+          105: '会话创建失败',
+        } as Record<number, string>
+      )[row.code] || '登录失败'
+    : labels[row.kind]

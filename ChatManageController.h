@@ -28,8 +28,10 @@ public:
     // 提供获取实例的静态函数
     static ChatWSServer* GetInstance();
 
+    static std::vector<std::string> onlineAccounts();
+    static void revokeAccount(const std::string& account);
     // 按用户关闭 WebSocket 连接
-    void closeConnectionByUser(const std::string& userName);
+    static void closeConnectionByUser(const std::string& userName, bool invalidate = false);
 
     // 通知在线群成员：群主或管理员已删除该群全部聊天记录。
     static void notifyGroupHistoryDeleted(
@@ -85,7 +87,7 @@ public:
     
 
 private:
-    void broadcastPresence(const std::string& userName, bool isOnline);
+    static void broadcastPresence(const std::string& userName, bool isOnline);
 
     static ChatWSServer* instance_;
 };

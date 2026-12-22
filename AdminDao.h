@@ -1,0 +1,18 @@
+#pragma once
+#include "AdminModel.h"
+#include <map>
+namespace consoleapp
+{
+struct AdminDao
+{
+    static Page<Account> users(const std::string &query, int state, int offset, const std::string &id,
+                               const std::vector<std::string> *online);
+    static Page<AdminEventModel> events(const std::string &scope, const std::string &account, int offset);
+    static Overview overview(Millis today, Millis now);
+    static void event(const AdminEventModel &);
+    static std::string change(const std::string &id, const std::string &version, AdminEventModel e);
+    static void expire(Millis now);
+    static void flush(const std::map<std::string, Millis> &activity, AdminOnlineModel sample);
+    static void prune(Millis now);
+};
+} // namespace consoleapp
