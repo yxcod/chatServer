@@ -21,7 +21,9 @@ public:
 
     // 按群获取最近 N 条消息（按 sendTime DESC）
     std::vector<GroupMessageModel> getRecentMessages(uint64_t groupId,
-                                                     std::size_t limit) const;
+                                                     std::size_t limit,
+                                                     uint64_t beforeTime = 0,
+                                                     uint64_t beforeId = 0) const;
 
     // 按时间范围分页获取消息
     std::vector<GroupMessageModel> getMessagesByTime(uint64_t groupId,

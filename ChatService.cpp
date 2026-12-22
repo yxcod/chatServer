@@ -2,6 +2,7 @@
 #include"ChatDao.h"
 #include <json/json.h>
 #include <sstream>
+#include <algorithm>
 
 namespace
 {
@@ -398,8 +399,24 @@ Json::Value ChatService::getRecentChatRecords(const Json::Value& jsonMsg)
 	std::string requesterId = jsonMsg["userName"].asString();
 	int limit = jsonMsg["limit"].asInt();
 	ChatDao dao;
-	auto convs = dao.getRecentChatRecordsBySessionId(
-        sessionId, requesterId, limit);
+    const bool paged = jsonMsg.isMember("beforeId");
+    const auto beforeId = jsonMsg.get("beforeId", 0).asUInt64();
+    const auto beforeTime = jsonMsg.get("beforeTime", 0).asUInt64();
+    if (paged) limit = (std::max)(1, (std::min)(limit, 200));
+    auto convs = dao.getRecentChatRecordsBySessionId(
+        sessionId, requesterId, paged ? limit + 1 : limit, beforeTime, beforeId);
+    if (paged)
+    {
+        // DAO returns newest first. The extra row belongs to the next page.
+        const bool more = convs.size() > static_cast<std::size_t>(limit);
+        if (more) convs.pop_back();
+        result["hasMore"] = more;
+        if (more)
+        {
+            result["beforeId"] = Json::UInt64(convs.back().getId());
+            result["beforeTime"] = Json::UInt64(convs.back().getSendTime());
+        }
+    }
     Json::Value arr(Json::arrayValue);
     for (const auto& c : convs) {
         Json::Value item;

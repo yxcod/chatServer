@@ -85,7 +85,16 @@ public:
 		Logger::GetInstance().debugJson(*json);
 		try {
 			GroupService groupService;
-			callback(HttpResponse::newHttpJsonResponse(groupService.getGroupChatRecord(*json)));
+			const auto user = getAuthenticatedUser(req);
+			if (!user) {
+				response_data["code"] = 401;
+				response_data["msg"] = "unauthorized";
+				auto response = HttpResponse::newHttpJsonResponse(response_data);
+				response->setStatusCode(k401Unauthorized);
+				callback(response);
+				return;
+			}
+			callback(HttpResponse::newHttpJsonResponse(groupService.getGroupChatRecord(*json, *user)));
 		}
 		catch (const std::exception& e) {
 			Logger::GetInstance().error(std::string("getGroupChatRecord failed: ") + e.what());

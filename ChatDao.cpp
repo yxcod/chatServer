@@ -804,7 +804,7 @@ int ChatDao::resetUnreadCountForUser(const std::string& convId, const std::strin
 std::vector<ChatRecord> ChatDao::getRecentChatRecordsBySessionId(
     const std::string& sessionId,
     const std::string& requesterId,
-    int limit) const
+    int limit, uint64_t beforeTime, uint64_t beforeId) const
 {
     if (sessionId.empty() || requesterId.empty() || limit <= 0) return {};
 
@@ -817,6 +817,7 @@ std::vector<ChatRecord> ChatDao::getRecentChatRecordsBySessionId(
         visibilityJoin +
         "WHERE r.sessionId = ? AND (c.user1Id = ? OR c.user2Id = ?) "
         "AND r.id > COALESCE(v.deletedThroughRecordId, 0) "
+        "AND (? = 0 OR r.sendTime < ? OR (r.sendTime = ? AND r.id < ?)) "
         "ORDER BY r.sendTime DESC, r.id DESC "
         "LIMIT ?";
     auto con = Logger::GetInstance().createConnection();
@@ -826,6 +827,10 @@ std::vector<ChatRecord> ChatDao::getRecentChatRecordsBySessionId(
     stmt->setString(2, sessionId);
     stmt->setString(3, requesterId);
     stmt->setString(4, requesterId);
-    stmt->setUInt(5, static_cast<unsigned int>(limit));
+    stmt->setUInt64(5, beforeId);
+    stmt->setUInt64(6, beforeTime);
+    stmt->setUInt64(7, beforeTime);
+    stmt->setUInt64(8, beforeId);
+    stmt->setUInt(9, static_cast<unsigned int>(limit));
     return readPrivateRecords(*stmt);
 }

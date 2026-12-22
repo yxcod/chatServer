@@ -121,7 +121,7 @@ Json::Value GroupService::getGroupMembers(const Json::Value& groupInfo)
 	return response;
 }
 
-Json::Value GroupService::getGroupChatRecord(const Json::Value& groupInfo)
+Json::Value GroupService::getGroupChatRecord(const Json::Value& groupInfo, const std::string& requester)
 {
 	Json::Value response;
 	response["code"] = 101;
@@ -132,6 +132,13 @@ Json::Value GroupService::getGroupChatRecord(const Json::Value& groupInfo)
 		return response;
 	}
 	uint64_t groupId64 = static_cast<uint64_t>(groupId);
+
+	if (!GroupMemberDao().isUserInGroup(groupId64, requester))
+	{
+		response["code"] = 403;
+		response["msg"] = "membership required";
+		return response;
+	}
 
 	// 2. 查询该群所有消息
 	GroupMessageDao msgDao;
@@ -145,8 +152,23 @@ Json::Value GroupService::getGroupChatRecord(const Json::Value& groupInfo)
 	{
 		messageLimit = 200;
 	}
-	auto messages = msgDao.getRecentMessages(
-		groupId64, static_cast<std::size_t>(messageLimit));
+	const bool paged = groupInfo.isMember("beforeId");
+	const auto beforeId = groupInfo.get("beforeId", 0).asUInt64();
+	const auto beforeTime = groupInfo.get("beforeTime", 0).asUInt64();
+	auto messages = msgDao.getRecentMessages(groupId64,
+		static_cast<std::size_t>(paged ? messageLimit + 1 : messageLimit), beforeTime, beforeId);
+	if (paged)
+	{
+		// Group DAO returns the newest window in ascending order.
+		const bool more = messages.size() > static_cast<std::size_t>(messageLimit);
+		if (more) messages.erase(messages.begin());
+		response["hasMore"] = more;
+		if (more)
+		{
+			response["beforeId"] = Json::UInt64(messages.front().getMsgId());
+			response["beforeTime"] = Json::UInt64(messages.front().getSendTime());
+		}
+	}
 
 	// 3. 批量查询所有消息的已读信息，避免 N+1 查询压垮连接池。
 	GroupMsgReadDao readDao;
@@ -255,8 +277,17 @@ Json::Value GroupService::getGroupConversations(const Json::Value& userInfo)
 		msgJson["mentionedMe"] = false;
 		if (unreadCount > 0)
 		{
-			const auto latestMessages = msgDao.getRecentMessages(
-				convs.getGroupId(), 1);
+			decltype(msgDao.getRecentMessages(convs.getGroupId(), 1)) latestMessages;
+			try
+			{
+				latestMessages = msgDao.getRecentMessages(convs.getGroupId(), 1);
+			}
+			catch (const std::exception&)
+			{
+				// An unavailable mention preview must not hide the conversation.
+				msgArray.append(msgJson);
+				continue;
+			}
 			if (!latestMessages.empty())
 			{
 				Json::Value extension;

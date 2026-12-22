@@ -68,5 +68,5 @@ public:
 	std::vector<ChatRecord> getRecentChatRecordsBySessionId(
 		const std::string& sessionId,
 		const std::string& requesterId,
-		int limit) const;
+		int limit, uint64_t beforeTime = 0, uint64_t beforeId = 0) const;
 };

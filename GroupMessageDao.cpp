@@ -134,7 +134,9 @@ uint64_t GroupMessageDao::insertMessage(GroupMessageModel &msg)
 }
 
 std::vector<GroupMessageModel> GroupMessageDao::getRecentMessages(uint64_t groupId,
-                                                                  std::size_t limit) const
+                                                                  std::size_t limit,
+                                                                  uint64_t beforeTime,
+                                                                  uint64_t beforeId) const
 {
     std::vector<GroupMessageModel> msgs;
     try
@@ -146,12 +148,17 @@ std::vector<GroupMessageModel> GroupMessageDao::getRecentMessages(uint64_t group
             << "SELECT msgId, groupId, senderId, msgType, msgContent, extendInfo, "
             << "fileSize, sendTime, isDeleted, isRead "
             << "FROM groupMessage WHERE groupId = ? "
+            << "AND (? = 0 OR sendTime < ? OR (sendTime = ? AND msgId < ?)) "
             << "ORDER BY sendTime DESC, msgId DESC LIMIT " << limit
             << ") AS recent_messages ORDER BY sendTime ASC, msgId ASC";
 
         std::unique_ptr<sql::PreparedStatement> pstmt(
             con->prepareStatement(sql.str()));
         pstmt->setUInt64(1, groupId);
+        pstmt->setUInt64(2, beforeId);
+        pstmt->setUInt64(3, beforeTime);
+        pstmt->setUInt64(4, beforeTime);
+        pstmt->setUInt64(5, beforeId);
 
         std::unique_ptr<sql::ResultSet> res(pstmt->executeQuery());
         while (res->next())
@@ -173,6 +180,7 @@ std::vector<GroupMessageModel> GroupMessageDao::getRecentMessages(uint64_t group
     catch (const std::exception &e)
     {
         Logger::GetInstance().error(e.what());
+        throw;
     }
     return msgs;
 }

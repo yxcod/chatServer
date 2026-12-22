@@ -54,11 +54,13 @@ def execute(sql, *values):
 
 
 unread_sql = execute(unread, "alice", 1, "alice")
-alice_sql = execute(recent, "alice", "bob_alice", "alice", "alice", 100)
+alice_sql = execute(recent, "alice", "bob_alice", "alice", "alice", 0, 0, 0, 0, 100)
 checks = (
     unread_sql + alice_sql
-    + execute(recent, "eve", "bob_alice", "eve", "eve", 100)
-    + execute(recent, "bob", "bob_alice", "bob", "bob", 100)
+    + execute(recent, "eve", "bob_alice", "eve", "eve", 0, 0, 0, 0, 100)
+    + execute(recent, "bob", "bob_alice", "bob", "bob", 0, 0, 0, 0, 100)
+    + execute(recent, "bob", "bob_alice", "bob", "bob", 2, 1790000000001, 1790000000001, 2, 100)
+    + execute(recent, "alice", "bob_alice", "alice", "alice", 2, 1790000000001, 1790000000001, 2, 100)
     + execute(mark, 3, 1790000000010, 1790000000001, "bob_alice", "alice", "bob")
     + execute(clear, "alice", "alice", "bob_alice", "alice", "bob", "bob", "alice")
     + "SELECT lastMsg,user1UnreadCount FROM conversations;\n"
@@ -78,7 +80,7 @@ for collation in ("utf8mb4_0900_ai_ci", "utf8mb4_unicode_ci"):
     summary = [(row[6], row[7]) if len(row) == 12 else tuple(row) for row in result]
     assert summary == [
         ("offline", "1"), ("offline", "1"), ("offline", "1"),
-        ("offline", "1"), ("deleted", "1"), ("offline", "0"), ("offline", "3"),
+        ("offline", "1"), ("deleted", "1"), ("deleted", "1"), ("offline", "0"), ("offline", "3"),
         ("0", "duplicate"),
     ], summary
     print(collation, "offline recovery, visibility and read callback passed")

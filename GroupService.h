@@ -13,7 +13,7 @@ public:
 	//获取群的所有成员信息
 	Json::Value getGroupMembers(const Json::Value& groupInfo);
 	//获取群的聊天记录
-	Json::Value getGroupChatRecord(const Json::Value& groupInfo);
+	Json::Value getGroupChatRecord(const Json::Value& groupInfo, const std::string& requester);
 	//获取用户的群会话列表
 	Json::Value getGroupConversations(const Json::Value& userInfo);
 	//创建群聊
