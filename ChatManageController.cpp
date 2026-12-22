@@ -1,5 +1,7 @@
 #include "ChatManageController.h"
 #include "AdminService.h"
+#include <chrono>
+#include "GroupMemberDao.h"
 #include "SafetyMode.h"
 #include <shared_mutex>
 #include "FriendRelationDao.h"
@@ -195,6 +197,9 @@ struct PrivacyMessageState
     std::string mediaOwnerId;
     std::string mediaName;
     int messageType{1};
+    uint64_t groupId{0};
+    std::chrono::steady_clock::time_point expires;
+    std::unordered_map<std::string, std::chrono::steady_clock::time_point> readUntil;
 };
 
 std::unordered_map<std::string, PrivacyMessageState> privacyMessages;
@@ -346,13 +351,14 @@ void removePrivacyMedia(const PrivacyMessageState& state)
     }
 }
 
-void expireUnreadPrivacyMessage(const std::string& key)
+void expireUnreadPrivacyMessage(const std::string& key, std::chrono::steady_clock::time_point deadline)
 {
     PrivacyMessageState state;
     {
         std::lock_guard<std::mutex> lock(privacyMessagesMutex);
         const auto it = privacyMessages.find(key);
-        if (it == privacyMessages.end()) return;
+        if (it == privacyMessages.end() ||
+            it->second.expires != deadline || it->second.readers.size() == it->second.recipients.size()) return;
         state = it->second;
         privacyMessages.erase(it);
     }
@@ -362,7 +368,7 @@ void expireUnreadPrivacyMessage(const std::string& key)
     removePrivacyMedia(state);
 }
 
-void registerPrivacyMessage(const Json::Value& jsonMsg,
+bool registerPrivacyMessage(const Json::Value& jsonMsg,
                             const std::string& senderId,
                             const std::unordered_set<std::string>& recipients,
                             bool isGroup)
@@ -373,6 +379,7 @@ void registerPrivacyMessage(const Json::Value& jsonMsg,
     state.senderId = senderId;
     state.recipients = recipients;
     state.isGroup = isGroup;
+    if (isGroup) state.groupId = jsonMsg["receiveId"].asUInt64();
     state.readDelaySeconds = clampSeconds(
         jsonMsg["privacyReadDelaySeconds"], 10, 5, 60);
     state.messageType = jsonInt(jsonMsg["msgType"]);
@@ -395,14 +402,16 @@ void registerPrivacyMessage(const Json::Value& jsonMsg,
     }
     const int unreadDelay = clampSeconds(
         jsonMsg["privacyUnreadDelaySeconds"], 180, 60, 300);
-    if (state.messageKey.empty()) return;
+    state.expires = std::chrono::steady_clock::now() + std::chrono::seconds(unreadDelay);
+    if (state.messageKey.empty()) return false;
     {
         std::lock_guard<std::mutex> lock(privacyMessagesMutex);
-        privacyMessages[state.messageKey] = state;
+        if (!privacyMessages.emplace(state.messageKey, state).second) return false;
     }
-    app().getLoop()->runAfter(unreadDelay, [key = state.messageKey]() {
-        expireUnreadPrivacyMessage(key);
+    app().getLoop()->runAfter(unreadDelay, [key = state.messageKey, deadline = state.expires]() {
+        expireUnreadPrivacyMessage(key, deadline);
     });
+    return true;
 }
 
 bool markPrivacyMessageRead(const Json::Value& jsonMsg,
@@ -411,17 +420,17 @@ bool markPrivacyMessageRead(const Json::Value& jsonMsg,
     const std::string key = messageKey(jsonMsg["msgId"]);
     PrivacyMessageState state;
     bool allRead = false;
-    bool eraseState = false;
+
     {
         std::lock_guard<std::mutex> lock(privacyMessagesMutex);
         const auto it = privacyMessages.find(key);
         if (it == privacyMessages.end() ||
             it->second.recipients.count(reader) == 0) return false;
         if (!it->second.readers.insert(reader).second) return true;
+        it->second.readUntil[reader] = std::chrono::steady_clock::now() +
+            std::chrono::seconds(it->second.readDelaySeconds);
         state = it->second;
         allRead = state.readers.size() == state.recipients.size();
-        eraseState = !state.isGroup || allRead;
-        if (eraseState) privacyMessages.erase(it);
     }
 
     Json::Value readEvent;
@@ -443,7 +452,15 @@ bool markPrivacyMessageRead(const Json::Value& jsonMsg,
                 sendPrivacyDestroy(
                     state, {state.senderId, reader}, "read_timeout");
             }
-            if (!state.isGroup || allRead) removePrivacyMedia(state);
+            if (!state.isGroup || allRead) {
+                {
+                    std::lock_guard<std::mutex> lock(privacyMessagesMutex);
+                    const auto it = privacyMessages.find(state.messageKey);
+                    if (it == privacyMessages.end() || it->second.expires != state.expires) return;
+                    privacyMessages.erase(it);
+                }
+                removePrivacyMedia(state);
+            }
         });
 
     if (state.isGroup && allRead)
@@ -496,6 +513,31 @@ int jsonInt(const Json::Value& value)
     }
     return 0;
 }
+}
+
+bool ChatWSServer::mayReadPrivate(const std::string& actor, const std::string& owner,
+                                  const std::string& name, int type)
+{
+    uint64_t groupId = 0;
+    {
+        std::lock_guard<std::mutex> lock(privacyMessagesMutex);
+        const auto now = std::chrono::steady_clock::now();
+        for (const auto& item : privacyMessages) {
+            const auto& state = item.second;
+            if (owner != state.mediaOwnerId) continue;
+            const bool cover = state.messageType == 4 && type == 2 &&
+                               name == state.mediaName + ".cover.jpg";
+            if (!cover && (state.messageType != type || name != state.mediaName)) continue;
+            if (actor != owner && !state.recipients.count(actor)) return false;
+            const auto deadline = state.readUntil.find(actor);
+            if (now >= (deadline == state.readUntil.end() ? state.expires : deadline->second))
+                return false;
+            if (!state.isGroup) return true;
+            groupId = state.groupId;
+            break;
+        }
+    }
+    return groupId && GroupMemberDao().isUserInGroup(groupId, actor);
 }
 
 ChatWSServer* ChatWSServer::GetInstance()
@@ -957,6 +999,13 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
         return;
     }
 
+    if (msgType == "videoCallInvite" || msgType == "videoCallAccept" ||
+        msgType == "videoCallReject" || msgType == "videoCallHangup") {
+        const auto actor = connectedUserName(conn);
+        if (actor.empty() || !jsonMsg["sender"].isString() ||
+            jsonMsg["sender"].asString() != actor || !jsonMsg["receiver"].isString() ||
+            !FriendRelationDao().hasAcceptedRelation(actor, jsonMsg["receiver"].asString())) return;
+    }
     if (msgType == "watchProfileGame")
     {
         const auto viewer = connectedUserName(conn);
@@ -1027,7 +1076,7 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
             jsonMsg["sendTime"] = Json::UInt64(
                 Logger::GetInstance().getcurrentTime());
             jsonMsg["privacyMode"] = true;
-            registerPrivacyMessage(jsonMsg, authenticatedUser, {receiveId}, false);
+            if (!registerPrivacyMessage(jsonMsg, authenticatedUser, {receiveId}, false)) return;
 
             Json::Value forward = jsonMsg;
             forward["type"] = "message";
@@ -1313,7 +1362,8 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
 		}
 		int groupId = jsonMsg["receiveId"].asInt();
 		std::vector<std::string> userIds = groupService.getUserIds(groupId);
-		if (GroupMemberDao().isMemberMuted(
+		if (groupId <= 0 || std::find(userIds.begin(), userIds.end(), sender) == userIds.end()) return;
+        if (GroupMemberDao().isMemberMuted(
 			static_cast<uint64_t>(groupId), sender))
 		{
 			Json::Value failure = jsonMsg;
@@ -1351,7 +1401,7 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
 				Logger::GetInstance().getcurrentTime());
 			jsonMsg["privacyMode"] = true;
 			if (!onlineRecipients.empty())
-				registerPrivacyMessage(jsonMsg, sender, onlineRecipients, true);
+				if (!registerPrivacyMessage(jsonMsg, sender, onlineRecipients, true)) return;
 			Json::Value forward = jsonMsg;
 			forward["type"] = "groupChat";
 			forward["code"] = 100;

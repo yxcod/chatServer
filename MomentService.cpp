@@ -1,3 +1,4 @@
+#include "AccessPolicy.h"
 #include "MomentService.h"
 #include "ImageThumbnail.h"
 
@@ -116,12 +117,12 @@ Json::Value momentToJson(const MomentModel& moment)
     Json::Value mediaItems(Json::arrayValue);
     for (const auto& item : moment.getMedia())
     {
-        media.append(item.getMediaUrl());
+        media.append(access_policy::cleanMediaUrl(item.getMediaUrl()));
         Json::Value mediaItem(Json::objectValue);
-        mediaItem["url"] = item.getMediaUrl();
+        mediaItem["url"] = access_policy::cleanMediaUrl(item.getMediaUrl());
         mediaItem["type"] = item.getMediaType() == 1 ? "video" : "image";
-        if (!item.getThumbnailUrl().empty())
-            mediaItem["thumbnailUrl"] = item.getThumbnailUrl();
+        if (!access_policy::cleanMediaUrl(item.getThumbnailUrl()).empty())
+            mediaItem["thumbnailUrl"] = access_policy::cleanMediaUrl(item.getThumbnailUrl());
         mediaItems.append(std::move(mediaItem));
     }
     value["mediaPaths"] = std::move(media);
@@ -305,8 +306,8 @@ Json::Value MomentService::publish(const std::string& userName,
                 lowerUrl.find(".mov") != std::string::npos ||
                 lowerUrl.find(".m4v") != std::string::npos;
             item.setMediaType(isVideo ? 1 : 0);
-            item.setMediaUrl(url);
-            if (isVideo) item.setThumbnailUrl(thumbnailUrl);
+            item.setMediaUrl(access_policy::cleanMediaUrl(url));
+            if (isVideo) item.setThumbnailUrl(access_policy::cleanMediaUrl(thumbnailUrl));
             item.setSortOrder(sortOrder++);
             media.push_back(std::move(item));
         }

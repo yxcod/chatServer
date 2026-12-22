@@ -30,7 +30,7 @@ public:
 	{
 		
 		auto json = req->getJsonObject();
-		Logger::GetInstance().debugJson(*json);
+
 		Json::Value response_data;
 		if (!json || !json->isMember("userName")) {
 			response_data["code"] = 99;
@@ -53,7 +53,7 @@ public:
 			callback(HttpResponse::newHttpJsonResponse(response_data));
 			return;
 		}
-		Logger::GetInstance().debugJson(*json);
+
 		try {
 			GroupService groupService;
 			callback(HttpResponse::newHttpJsonResponse(groupService.getGroupMembers(*json)));
@@ -82,7 +82,7 @@ public:
 			callback(HttpResponse::newHttpJsonResponse(response_data));
 			return;
 		}
-		Logger::GetInstance().debugJson(*json);
+
 		try {
 			GroupService groupService;
 			const auto user = getAuthenticatedUser(req);
@@ -131,7 +131,7 @@ public:
 			callback(response);
 			return;
 		}
-		Logger::GetInstance().debugJson(*json);
+
 		GroupService groupService;
 		const auto memberIds = groupService.getUserIds((*json)["groupId"].asInt());
 		const Json::Value result = groupService.deleteGroupChatHistory(*json);
@@ -148,7 +148,7 @@ public:
 	void getGroupConversations(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& callback)
 	{
 		auto json = req->getJsonObject();
-		Logger::GetInstance().debugJson(*json);
+
 		Json::Value response_data;
 		if (!json || !json->isMember("userName")) {
 			response_data["code"] = 99;
@@ -162,7 +162,7 @@ public:
 	void createGroup(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& callback)
 	{
 		auto json = req->getJsonObject();
-		Logger::GetInstance().debugJson(*json);
+
 		Json::Value response_data;
 		if (!json || !json->isMember("createUserName") || !json->isMember("groupId") || !json->isMember("groupName")) {
 			response_data["code"] = 99;
@@ -196,7 +196,7 @@ public:
 		}
 		Json::Value request = *json;
 		request["operatorId"] = *authenticatedUser;
-		Logger::GetInstance().debugJson(request);
+
 		GroupService groupService;
 		response_data = groupService.addGroupMember(request);
 		if (response_data["code"].asInt() == 100 &&
@@ -231,7 +231,7 @@ public:
 		}
 		Json::Value request = *json;
 		request["operatorId"] = *authenticatedUser;
-		Logger::GetInstance().debugJson(request);
+
 		GroupService groupService;
 		const Json::Value result = groupService.minuGroupMember(request);
 		if (result["code"].asInt() == 100 && result["removedUsers"].isArray())
@@ -270,7 +270,7 @@ public:
 		}
 		Json::Value request = *json;
 		request["operatorId"] = *authenticatedUser;
-		Logger::GetInstance().debugJson(request);
+
 		GroupService groupService;
 		const Json::Value result = groupService.updateGroupMemberInfo(request);
 		if (result["code"].asInt() == 100)
@@ -306,9 +306,9 @@ public:
 	void updateGroupInfo(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& callback)
 	{
 		auto json = req->getJsonObject();
-		Logger::GetInstance().debugJson(*json);
+
 		Json::Value response_data;
-		if (!json->isMember("groupId")) 
+		if (!json || !json->isMember("groupId"))
 		{
 			response_data["code"] = 99;
 			callback(HttpResponse::newHttpJsonResponse(response_data));
@@ -321,13 +321,8 @@ public:
 private:
 	static std::optional<std::string> getAuthenticatedUser(const HttpRequestPtr& req)
 	{
-		static JwtTokenUtil tokenUtil(
-			"c9bb708f526d420ea88d83cd316d662921646869efaf425eb150ab99d20f48bc");
-		auto token = tokenUtil.extractBearerToken(req);
-		if (!token || !tokenUtil.verifyToken(*token)) return std::nullopt;
-		const auto payload = tokenUtil.parsePayload(*token);
-		const auto user = payload.find("userId");
-		if (user == payload.end() || user->second.empty()) return std::nullopt;
-		return user->second;
+	    const auto actor = req->attributes()->get<std::string>("verified-actor");
+	    if (actor.empty()) return std::nullopt;
+	    return actor;
 	}
 };

@@ -21,6 +21,8 @@ extern std::mutex connMutex;
 class ChatWSServer : public WebSocketController<ChatWSServer>
 {
 public:
+    static bool mayReadPrivate(const std::string& actor, const std::string& owner,
+                               const std::string& name, int type);
     WS_PATH_LIST_BEGIN
         WS_PATH_ADD("/api/chat");
         WS_PATH_ADD("/api/game");

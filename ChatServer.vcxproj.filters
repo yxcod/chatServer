@@ -110,6 +110,8 @@
       <Filter>源文件\Model</Filter>
     </ClInclude>
     <ClInclude Include="MomentService.h" />
+    <ClInclude Include="MediaAccessDao.h"><Filter>源文件\Mapper</Filter></ClInclude>
+    <ClInclude Include="AccessPolicy.h"><Filter>源文件\Tool</Filter></ClInclude>
     <ClInclude Include="UserLoginService.h">
       <Filter>源文件\Service</Filter>
     </ClInclude>
@@ -292,6 +294,7 @@
     <ClCompile Include="Arena.cpp"><Filter>源文件\Service</Filter></ClCompile>
     <ClCompile Include="UserLocationController.cpp"><Filter>源文件\Control</Filter></ClCompile>
     <ClCompile Include="UserLocationDao.cpp"><Filter>源文件\Mapper</Filter></ClCompile>
+    <ClCompile Include="MediaAccessDao.cpp"><Filter>源文件\Mapper</Filter></ClCompile>
     <ClCompile Include="UserLoginService.cpp">
       <Filter>源文件\Service</Filter>
     </ClCompile>

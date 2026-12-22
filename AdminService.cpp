@@ -2,6 +2,11 @@
 #define _CRT_SECURE_NO_WARNINGS
 #endif
 #include "AdminService.h"
+#include "AccessPolicy.h"
+#include "MediaAccessDao.h"
+#include "ImageThumbnail.h"
+#include "UserLoginService.h"
+#include "GroupMemberDao.h"
 #include "AdminAuth.h"
 #include "SafetyMode.h"
 #include "PasswordRecovery.h"
@@ -524,6 +529,72 @@ void recordLogin(const std::string &account, int code)
     });
 }
 
+namespace {
+bool allowMedia(const drogon::HttpRequestPtr& req, const std::string& actor,
+                const std::string& owner, const std::string& name, int kind)
+{
+    if (!access_policy::safeSegment(owner) || !access_policy::safeSegment(name)) return false;
+    static const char* roots[] = {"./imageData", "./audioData", "./videoData", "./fileData"};
+    const auto file = std::filesystem::path(roots[kind-2]) / owner / name;
+    if (!std::filesystem::is_regular_file(file)) return false;
+    if (api::thumbnail::isPrivate(api::thumbnail::version(file))) {
+        if (!ChatWSServer::mayReadPrivate(actor,owner,name,kind)) return false;
+        req->attributes()->insert("private-media", true);
+        return true;
+    }
+    return MediaAccessDao().mayRead(actor, owner, name, kind);
+}
+
+bool allowRequest(const drogon::HttpRequestPtr& req, const std::string& actor)
+{
+    const auto& path = req->path();
+    if (actor.empty() || !access_policy::protectedRoute(path)) return false;
+    if (const auto field = access_policy::actorField(path)) {
+        const auto body = req->getJsonObject();
+        if (!body || !body->isObject() || !(*body)[field].isString() ||
+            (*body)[field].asString() != actor) return false;
+    }
+    if (path == "/api/group/getGroupMember" || path == "/api/group/updateGroupInfo") {
+        const auto body = req->getJsonObject();
+        if (!body || !body->isObject() || !(*body)["groupId"].isUInt64()) return false;
+        const auto id = (*body)["groupId"].asUInt64();
+        if (!id || id > 2147483647u) return false;
+        const auto role = GroupMemberDao().getActiveMemberRole(id, actor);
+        return role && (path == "/api/group/getGroupMember" || *role >= 1);
+    }
+    if (path.rfind("/api/group/resource/",0)==0 && path != "/api/group/resource/delete")
+        return req->getParameter("userName") == actor;
+    if (path == "/api/audio/transcribe") {
+        const auto body = req->getJsonObject();
+        return body && body->isObject() && (*body)["ownerId"].isString() &&
+            (*body)["audioName"].isString() &&
+            allowMedia(req, actor, (*body)["ownerId"].asString(), (*body)["audioName"].asString(), 3) &&
+            !req->attributes()->get<bool>("private-media");
+    }
+    // Retired generic transfer handlers cannot enforce resource ACLs.
+    if (path.rfind("/api/bigFile/", 0)==0) return false;
+    struct Media { const char* prefix; const char* field; int type; };
+    static constexpr Media media[] = {
+        {"/api/image/", "imageName", 2}, {"/api/audio/", "audioName", 3},
+        {"/api/video/", "videoName", 4}, {"/api/file/", "fileName", 5}
+    };
+    for (const auto& m : media) {
+        if (path.rfind(m.prefix, 0)!=0) continue;
+        const auto owner = req->getParameter("userName");
+        const auto name = req->getParameter(m.field);
+        if (!access_policy::safeSegment(owner) || !access_policy::safeSegment(name)) return false;
+        if (path == std::string(m.prefix)+"download")
+            return allowMedia(req, actor, owner, name, m.type);
+        if (path != std::string(m.prefix)+"upload") return false;
+        if (actor == owner) return true;
+        const auto id = access_policy::groupNumber(owner);
+        return m.type == 2 && id && name.rfind("head_",0)==0 &&
+            GroupMemberDao().getActiveMemberRole(id,actor).value_or(0) >= 1;
+    }
+    return true;
+}
+}
+
 void install()
 {
     // Load even if the admin listener is disabled. Restarting cannot lift a lock.
@@ -547,6 +618,29 @@ void install()
             if (req->path() != "/api/user/login") resp->setStatusCode(static_cast<HttpStatusCode>(423));
             resp->addHeader("Cache-Control", "no-store");
             return reject(resp);
+        }
+        // WebSocket upgrade handlers separately verify the chat bearer or one-time game grant.
+        if (!access_policy::anonymous(req->path()) && req->path() != "/api/chat" &&
+            req->path() != "/api/game") {
+            int status = 401;
+            try {
+                const auto actor = UserLoginService().authenticatedAccount(req);
+                if (actor) {
+                    status = 403;
+                    if (allowRequest(req, *actor)) {
+                        req->attributes()->insert("verified-actor", *actor);
+                        status = 0;
+                    }
+                }
+            } catch (...) { status = 403; }
+            if (status) {
+                Json::Value error;
+                error["code"] = status;
+                auto response = HttpResponse::newHttpJsonResponse(error);
+                response->setStatusCode(static_cast<HttpStatusCode>(status));
+                response->addHeader("Cache-Control", "no-store");
+                return reject(response);
+            }
         }
         req->attributes()->insert("app-lease", lease);
         proceed();

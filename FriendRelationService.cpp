@@ -1,4 +1,5 @@
 #include "FriendRelationService.h"
+#include "AccessPolicy.h"
 #include "FriendRelationModel.h"
 #include "FriendRelationDao.h"
 #include "UserInfoDao.h"
@@ -393,6 +394,13 @@ Json::Value FriendRelationService::deleteFriend(const Json::Value& jsonValue) co
 	std::string fromUserName = jsonValue["fromUserName"].asString();
 	std::string toUserName = jsonValue["toUserName"].asString();
 	std::string sessionId = jsonValue["sessionId"].asString();
+    ConversationModel conversation;
+    if (!sessionId.empty() && (!ChatDao().getConversationByConvId(sessionId, conversation) ||
+        !access_policy::pairMatches(conversation.getUser1Id(), conversation.getUser2Id(),
+                                     fromUserName, toUserName))) {
+        jsonObj["code"] = 403;
+        return jsonObj;
+    }
 	//更新好友关系状态为删除
 	if (friendRelationDao.deleteFriendRelation(fromUserName, toUserName) > 0)
 	{
@@ -400,9 +408,9 @@ Json::Value FriendRelationService::deleteFriend(const Json::Value& jsonValue) co
 		//删除会话表
 		ChatDao chatDao;
 		//删除会话记录
-		chatDao.deleteConversationByConvId(sessionId);
+		if (!sessionId.empty()) chatDao.deleteConversationByConvId(sessionId);
 		//删除会话下的聊天记录
-		chatDao.deleteChatRecordsBetweenUsers(sessionId);
+		if (!sessionId.empty()) chatDao.deleteChatRecordsBetweenUsers(sessionId);
 		jsonObj["code"] = 100;
 		return jsonObj;
 	}

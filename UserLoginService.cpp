@@ -207,6 +207,8 @@ Json::Value UserLoginService::resetPassword(const std::string& account,
 std::optional<std::string> UserLoginService::authenticatedAccount(
     const drogon::HttpRequestPtr& request) const
 {
+    const auto actor = request->attributes()->get<std::string>("verified-actor");
+    if (!actor.empty()) return actor;
     const auto token = tokenUtil->extractBearerToken(request);
     if (!token) return std::nullopt;
     // parsePayload verifies the signature, expiry and active session version.

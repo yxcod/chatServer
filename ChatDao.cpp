@@ -1,3 +1,4 @@
+#include "AccessPolicy.h"
 #include "ChatDao.h"
 #include "Logger.h"
 #include <algorithm>
@@ -342,8 +343,7 @@ bool ChatDao::insertChatRecordAndUpdateConversation(
             "INSERT INTO conversations (convId, convType, user1Id, user2Id, groupId, lastMsg, "
             "lastMsgId, lastSenderId, user1UnreadCount, user2UnreadCount, updateTime, "
             "user2isValid, user1isVaild) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-            "ON DUPLICATE KEY UPDATE convType = VALUES(convType), user1Id = VALUES(user1Id), "
-            "user2Id = VALUES(user2Id), groupId = VALUES(groupId), lastMsg = VALUES(lastMsg), "
+            "ON DUPLICATE KEY UPDATE lastMsg = VALUES(lastMsg), "
             "lastMsgId = VALUES(lastMsgId), lastSenderId = VALUES(lastSenderId), "
             "user1UnreadCount = user1UnreadCount + IF(VALUES(lastSenderId) = user2Id, 1, 0), "
             "user2UnreadCount = user2UnreadCount + IF(VALUES(lastSenderId) = user1Id, 1, 0), "
@@ -364,6 +364,17 @@ bool ChatDao::insertChatRecordAndUpdateConversation(
         conversationStmt->setUInt(13, conversation.getUser1isVaild());
         conversationStmt->executeUpdate();
 
+        // Check the row locked by the upsert, including concurrent first sends.
+        // Never replace participants when a conversation id already exists.
+        {
+            std::unique_ptr<sql::PreparedStatement> pair(con->prepareStatement(
+                "SELECT user1Id, user2Id FROM conversations WHERE convId=? FOR UPDATE"));
+            pair->setString(1, record.getSessionId());
+            std::unique_ptr<sql::ResultSet> row(pair->executeQuery());
+            if (!row->next() || !access_policy::pairMatches(row->getString(1).asStdString(),
+                row->getString(2).asStdString(), record.getSendUserId(), record.getReceiveId()))
+                throw std::runtime_error("conversation participants do not match");
+        }
         con->commit();
         con->setAutoCommit(true);
         return true;

@@ -233,6 +233,7 @@
     <ClCompile Include="RangeUtils.cpp" />
     <ClCompile Include="UserInfoDao.cpp" />
     <ClCompile Include="UserInfoService.cpp" />
+    <ClCompile Include="MediaAccessDao.cpp" />
     <ClCompile Include="UserLoginService.cpp">
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
@@ -349,6 +350,8 @@
     </ClInclude>
     <ClInclude Include="UserInfoDao.h" />
     <ClInclude Include="UserInfoService.h" />
+    <ClInclude Include="MediaAccessDao.h" />
+    <ClInclude Include="AccessPolicy.h" />
     <ClInclude Include="UserLoginService.h" />
     <ClInclude Include="UserModel.h" />
     <ClInclude Include="UserSpaceController.h" />

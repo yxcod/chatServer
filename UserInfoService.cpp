@@ -5,7 +5,7 @@
 #include "HeartbeatManager.h"
 #include "LoginDao.h"
 
-Json::Value UserInfoService::getUserAllInfo(const std::string& userId)
+Json::Value UserInfoService::getUserAllInfo(const std::string& userId, const std::string& viewer)
 {
 	if (!LoginDao().isAccountActive(userId))
 	{
@@ -32,7 +32,8 @@ Json::Value UserInfoService::getUserAllInfo(const std::string& userId)
 	jsonObj["age"] = 18;
 	jsonObj["signature"] = userinfo.getSignature();
 	jsonObj["modifyTime"] = userinfo.getModifyTime();
-	std::vector<UserInfo> friendList;
+	if (viewer != userId) return jsonObj;
+    std::vector<UserInfo> friendList;
 	friendRelation.getAllFriendWithUserId(userId, 1, friendList);
 	Json::Value FriendListarr(Json::arrayValue);
 	for (const auto& friendInfo : friendList)

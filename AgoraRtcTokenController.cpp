@@ -10,14 +10,9 @@
 
 namespace {
 std::optional<std::string> authenticatedUser(const drogon::HttpRequestPtr& request) {
-    static JwtTokenUtil tokenUtil(
-        "c9bb708f526d420ea88d83cd316d662921646869efaf425eb150ab99d20f48bc");
-    const auto token = tokenUtil.extractBearerToken(request);
-    if (!token || !tokenUtil.verifyToken(*token)) return std::nullopt;
-    const auto payload = tokenUtil.parsePayload(*token);
-    const auto user = payload.find("userId");
-    return user == payload.end() || user->second.empty()
-        ? std::nullopt : std::optional<std::string>(user->second);
+    const auto actor = request->attributes()->get<std::string>("verified-actor");
+    if (actor.empty()) return std::nullopt;
+    return actor;
 }
 drogon::HttpResponsePtr failure(int code, const std::string& message,
                                  drogon::HttpStatusCode status) {

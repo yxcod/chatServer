@@ -19,7 +19,7 @@ public:
 		void getConversions(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& callback)
 		{
 			auto json = req->getJsonObject();
-			Logger::GetInstance().debugJson(*json);
+
 			Json::Value response_data;
 			if (!json || !json->isMember("userName")) {
 				response_data["code"] = 99;
@@ -64,7 +64,7 @@ public:
 			callback(response);
 			return;
 		}
-		Logger::GetInstance().debugJson(*json);
+
 		ChatService chatService;
 		callback(HttpResponse::newHttpJsonResponse(
 			chatService.deletePrivateChatHistory(*json)));
@@ -117,13 +117,8 @@ private:
 
 	static std::optional<std::string> getAuthenticatedUser(const HttpRequestPtr& req)
 	{
-		static JwtTokenUtil tokenUtil(
-			"c9bb708f526d420ea88d83cd316d662921646869efaf425eb150ab99d20f48bc");
-		auto token = tokenUtil.extractBearerToken(req);
-		if (!token || !tokenUtil.verifyToken(*token)) return std::nullopt;
-		const auto payload = tokenUtil.parsePayload(*token);
-		const auto user = payload.find("userId");
-		if (user == payload.end() || user->second.empty()) return std::nullopt;
-		return user->second;
+	    const auto actor = req->attributes()->get<std::string>("verified-actor");
+	    if (actor.empty()) return std::nullopt;
+	    return actor;
 	}
 };

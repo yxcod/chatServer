@@ -148,10 +148,17 @@ namespace {
 		const std::filesystem::path& destination) {
 		if (request->getParameter("privacy") != "1") return;
 		// 隐私媒体即使后续 WebSocket 投递失败，也必须有独立的清理兜底。
-		drogon::app().getLoop()->runAfter(300, [destination]() {
-			std::error_code ignored;
-			std::filesystem::remove(destination, ignored);
-		});
+		const auto tag = api::thumbnail::version(destination);
+        drogon::app().getLoop()->runAfter(300, [destination,tag]() {
+            std::error_code ec;
+            if (std::filesystem::exists(destination, ec)) {
+                try {
+                    if (api::thumbnail::version(destination) == tag)
+                        std::filesystem::remove(destination,ec);
+                } catch (...) { return; }
+            }
+            if (!ec) api::thumbnail::forgetPrivate(tag);
+        });
 	}
 }
 
@@ -533,7 +540,7 @@ namespace api {
 		auto response = HttpResponse::newFileResponse(
 			*filePath, "", drogon::CT_CUSTOM, mime, req);
 		response->addHeader("Accept-Ranges", "bytes");
-		response->addHeader("Cache-Control", req->getParameter("privacy") == "1"
+		response->addHeader("Cache-Control", (req->attributes()->get<bool>("private-media") || req->getParameter("privacy") == "1")
 			? "no-store, max-age=0" : "private, max-age=31536000, immutable");
 		response->addHeader("X-Content-Type-Options", "nosniff");
 		callback(response);
@@ -593,6 +600,12 @@ namespace api {
 			callback(jsonResponse(103, "Failed to save video", drogon::k500InternalServerError));
 			return;
 		}
+        if (req->getParameter("privacy") == "1" && !thumbnail::markPrivate(temporary)) {
+            std::error_code ignored;
+            std::filesystem::remove(temporary, ignored);
+            callback(jsonResponse(103, "Failed to protect private upload", drogon::k500InternalServerError));
+            return;
+        }
 		std::error_code renameError;
 		std::filesystem::rename(temporary, destination, renameError);
 		if (renameError) {
@@ -642,7 +655,7 @@ namespace api {
 		auto response = HttpResponse::newFileResponse(
 			*filePath, "", drogon::CT_CUSTOM, mime, req);
 		response->addHeader("Accept-Ranges", "bytes");
-		response->addHeader("Cache-Control", req->getParameter("privacy") == "1"
+		response->addHeader("Cache-Control", (req->attributes()->get<bool>("private-media") || req->getParameter("privacy") == "1")
 			? "no-store, max-age=0" : "private, max-age=31536000, immutable");
 		response->addHeader("X-Content-Type-Options", "nosniff");
 		callback(response);
@@ -698,6 +711,12 @@ namespace api {
 			callback(jsonResponse(103, "Failed to save audio", drogon::k500InternalServerError));
 			return;
 		}
+        if (req->getParameter("privacy") == "1" && !thumbnail::markPrivate(temporary)) {
+            std::error_code ignored;
+            std::filesystem::remove(temporary, ignored);
+            callback(jsonResponse(103, "Failed to protect private upload", drogon::k500InternalServerError));
+            return;
+        }
 		std::error_code renameError;
 		std::filesystem::rename(temporary, destination, renameError);
 		if (renameError) {
@@ -736,7 +755,7 @@ namespace api {
 		auto response = HttpResponse::newFileResponse(*filePath);
 		response->setContentTypeCode(drogon::CT_APPLICATION_OCTET_STREAM);
 		response->addHeader("Accept-Ranges", "bytes");
-		response->addHeader("Cache-Control", req->getParameter("privacy") == "1"
+		response->addHeader("Cache-Control", (req->attributes()->get<bool>("private-media") || req->getParameter("privacy") == "1")
 			? "no-store, max-age=0" : "private, max-age=31536000, immutable");
 		response->addHeader("X-Content-Type-Options", "nosniff");
 		callback(response);
@@ -788,6 +807,12 @@ namespace api {
 			callback(jsonResponse(103, "Failed to save file", drogon::k500InternalServerError));
 			return;
 		}
+        if (req->getParameter("privacy") == "1" && !thumbnail::markPrivate(temporary)) {
+            std::error_code ignored;
+            std::filesystem::remove(temporary, ignored);
+            callback(jsonResponse(103, "Failed to protect private upload", drogon::k500InternalServerError));
+            return;
+        }
 		std::error_code renameError;
 		std::filesystem::rename(temporary, destination, renameError);
 		if (renameError) {
