@@ -90,7 +90,8 @@ namespace {
 	}
 
 	drogon::HttpResponsePtr imageResponse(const std::filesystem::path& path,
-		const std::string& mime, unsigned side, bool privacy, const std::string& validator) {
+		const std::string& mime, unsigned side, bool privacy, const std::string& validator,
+		const std::string& range, const std::string& ifRange) {
 		using namespace drogon;
 		const auto version = api::thumbnail::version(path);
 		privacy = privacy || api::thumbnail::isPrivate(version);
@@ -104,16 +105,36 @@ namespace {
 			// The source may expire or be replaced while the worker is decoding.
 			if (side && api::thumbnail::version(path) != version)
 				return jsonResponse(404, "Image changed", k404NotFound);
+			std::optional<api::thumbnail::ByteRange> part;
+			if (!range.empty() && !privacy) {
+				const auto total = bytes.empty()
+					? static_cast<size_t>(std::filesystem::file_size(path)) : bytes.size();
+				part = api::thumbnail::rangeFor(total, range, ifRange, etag, privacy);
+			}
 			if (!bytes.empty()) {
+				if (part) {
+					bytes.erase(0, part->offset);
+					bytes.resize(part->length);
+				}
 				response = HttpResponse::newHttpResponse();
 				response->addHeader("X-Image-Preview", std::to_string(side));
 				response->setContentTypeString("image/jpeg");
 				response->setBody(std::move(bytes));
 			} else {
-				response = HttpResponse::newFileResponse(path.string());
+				response = part
+					? HttpResponse::newFileResponse(path.string(), part->offset, part->length, false)
+					: HttpResponse::newFileResponse(path.string());
+				if (response->statusCode() >= k400BadRequest) return response;
+				if (part && api::thumbnail::version(path) != version)
+					return jsonResponse(404, "Image changed", k404NotFound);
 				if (side) response->addHeader("X-Image-Preview", "source");
 				response->setContentTypeString(mime);
 			}
+			if (part) {
+				response->setStatusCode(k206PartialContent);
+				response->addHeader("Content-Range", part->contentRange);
+			}
+			if (!privacy) response->addHeader("Accept-Ranges", "bytes");
 			response->addHeader("X-Content-Type-Options", "nosniff");
 		}
 		response->addHeader("ETag", etag);
@@ -329,12 +350,13 @@ namespace api {
 		}
 		const auto queued = std::chrono::steady_clock::now();
 		auto serve = [filePath, mime, side, queued, privacy, validator = req->getHeader("If-None-Match"),
+		              range = req->getHeader("Range"), ifRange = req->getHeader("If-Range"),
 		              send = std::move(callback)] {
 			HttpResponsePtr response;
 			try {
 				using namespace std::chrono;
 				const auto start = steady_clock::now();
-				response = imageResponse(filePath, mime, side, privacy, validator);
+				response = imageResponse(filePath, mime, side, privacy, validator, range, ifRange);
 				if (side) {
 					response->addHeader("X-Preview-Queue-Ms",
 						std::to_string(duration_cast<milliseconds>(start-queued).count()));

@@ -1,12 +1,21 @@
 #pragma once
 #include <filesystem>
 #include <string>
+#include <optional>
 
 namespace api::thumbnail {
 unsigned sideFor(const std::string& requested);
 unsigned uploadSide(const std::string& name);
 std::string version(const std::filesystem::path& path);
 std::string validator(const std::string& sourceVersion, unsigned side);
+
+struct ByteRange {
+    std::size_t offset, length;
+    std::string contentRange;
+};
+// Single byte range. Unsupported/malformed requests fall back to a full 200.
+std::optional<ByteRange> rangeFor(std::size_t total, const std::string& range,
+    const std::string& ifRange, const std::string& tag, bool privacy);
 
 // Uploaded private media stays private even if a download omits its flag.
 bool markPrivate(const std::filesystem::path& path) noexcept;

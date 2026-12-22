@@ -38,6 +38,17 @@ int main(int argc, char** argv) {
     assert(uploadSide("head_123.jpg") == 128 && uploadSide("a_moment_123.png") == 320);
     assert(uploadSide("a_space_cover_1.png") == 960 && uploadSide("chat.png") == 448);
     const auto tag = version("1024.png");
+    const auto part = rangeFor(1000,"bytes=200-",tag,tag,false);
+    assert(part && part->offset == 200 && part->length == 800 &&
+           part->contentRange == "bytes 200-999/1000");
+    assert(rangeFor(1000,"bytes=25-66","",tag,false)->length == 42);
+    assert(rangeFor(1000,"bytes=990-1000",tag,tag,false)->length == 10);
+    assert(!rangeFor(1000,"bytes=200-",tag,tag,true));
+    assert(!rangeFor(1000,"bytes=200-",tag,validator(tag,320),false));
+    for(const auto* value:{"","bytes=-","bytes=1200-","bytes=1-0","bytes=1-2,4-5",
+                          "bytes=1-x","bytes=18446744073709551617-"}) {
+        assert(!rangeFor(1000,value,tag,tag,false));
+    }
     assert(validator(tag, 320) != validator(tag, 448) && validator(tag, 0) == tag);
     const fs::path cache = ".bigchat-previews-v2";
     const auto entries = [&] {

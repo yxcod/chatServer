@@ -1,5 +1,6 @@
 #include "ImageThumbnail.h"
 #include <algorithm>
+#include <charconv>
 #include <cstdint>
 #include <deque>
 #include <vector>
@@ -262,6 +263,26 @@ std::string version(const fs::path& path) {
 std::string validator(const std::string& sourceVersion, unsigned side) {
     if (!side) return sourceVersion;
     return "\"thumb2-" + std::to_string(side) + "-" + sourceVersion.substr(1);
+}
+
+std::optional<ByteRange> rangeFor(std::size_t total, const std::string& range,
+    const std::string& ifRange, const std::string& tag, bool privacy) {
+    if (!total || privacy || range.compare(0, 6, "bytes=") != 0 ||
+        (!ifRange.empty() && ifRange != tag)) return {};
+    const auto dash = range.find('-', 6);
+    if (dash == std::string::npos) return {};
+    auto parse = [&](size_t begin, size_t end, size_t& value) {
+        const auto stop = range.data() + end;
+        const auto result = std::from_chars(range.data()+begin, stop, value);
+        return result.ec == std::errc{} && result.ptr == stop;
+    };
+    size_t start = 0, end = total-1;
+    if (!parse(6, dash, start) || start >= total) return {};
+    if (dash+1 < range.size() && !parse(dash+1, range.size(), end)) return {};
+    end = (std::min)(end, total-1);
+    if (end < start) return {};
+    return ByteRange{start, end-start+1, "bytes " + std::to_string(start) + "-" +
+        std::to_string(end) + "/" + std::to_string(total)};
 }
 
 bool markPrivate(const fs::path& path) noexcept {
