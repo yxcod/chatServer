@@ -4,6 +4,8 @@
 
 #include "UserLoginService.h"
 #include "LoginDao.h"
+#include "PasswordRecovery.h"
+#include "ChatManageController.h"
 #include "UserInfoDao.h"
 
 namespace
@@ -156,6 +158,7 @@ Json::Value UserLoginService::changePassword(const std::string& account,
 		// 淇敼瀵嗙爜
 		if (loginDao.changePassword(account, newHashedPwd, info.sessionVersion) > 0)
 		{
+			PasswordRecovery::instance().cancel(info.canonical);
 			returnJson["code"] = 100;
 		}
 		// 鍚﹀垯淇濇寔 101
@@ -169,29 +172,36 @@ Json::Value UserLoginService::changePassword(const std::string& account,
 	return returnJson;
 }
 
-Json::Value UserLoginService::resetPassword(
-	const std::string& account,
-	const std::string& newPassword)
+Json::Value UserLoginService::requestRecoveryCode(const std::string& account)
 {
-	LoginDao loginDao;
-	Json::Value returnJson;
-	returnJson["code"] = 101;
+    Json::Value result;
+    const auto info = LoginDao().loginAccount(account);
+    result["code"] = !info.found || info.isBan != 0 ? 102 :
+        PasswordRecovery::instance().issue(info.canonical, info.password);
+    return result;
+}
 
-	const LoginInfo info = loginDao.loginAccount(account);
-	if (!info.found || info.isBan != 0)
-	{
-		returnJson["code"] = 102;
-		return returnJson;
-	}
+Json::Value UserLoginService::resetPassword(const std::string& account,
+    const std::string& newPassword, const std::string& securityCode)
+{
+    Json::Value result;
+    LoginDao login;
+    const auto info = login.loginAccount(account);
+    if (!info.found || info.isBan != 0) {
+        result["code"] = 102;
+        return result;
+    }
+    const int status = PasswordRecovery::instance().consume(info.canonical, info.password, securityCode);
+    result["code"] = status;
+    if (status != PasswordRecovery::ok) return result;
 
-	const std::string encryptedPassword =
-		encryptUtil->sha256Encrypt(newPassword, info.salt);
-	if (loginDao.changePassword(account, encryptedPassword, info.sessionVersion) > 0)
-	{
-		returnJson["code"] = 100;
-	}
-
-	return returnJson;
+    const auto salt = encryptUtil->generateSalt();
+    if (!login.recoverPassword(info, encryptUtil->sha256Encrypt(newPassword, salt), salt)) {
+        result["code"] = 101;
+        return result;
+    }
+    ChatWSServer::revokeAccount(info.canonical);
+    return result;
 }
 
 std::optional<std::string> UserLoginService::authenticatedAccount(

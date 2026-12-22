@@ -8,6 +8,7 @@
 struct LoginInfo
 {
     bool found{};
+    std::string canonical;
     std::string password;
     int isBan{};
     std::string salt;
@@ -29,6 +30,8 @@ public:
 
     bool isSessionActive(const std::string& account,
         std::uint64_t sessionVersion, std::string* canonical = nullptr) const;
+
+    bool recoverPassword(const LoginInfo& previous, const std::string& digest, const std::string& salt);
 
     int changePassword(const std::string& account,
         const std::string& newPassword, std::uint64_t expectedVersion);

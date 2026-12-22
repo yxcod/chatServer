@@ -3,6 +3,7 @@
 #endif
 #include "AdminService.h"
 #include "AdminAuth.h"
+#include "PasswordRecovery.h"
 #include "EncryptUtil.h"
 #include "AdminDao.h"
 #include "ChatManageController.h"
@@ -144,6 +145,7 @@ void maintenance()
     std::map<std::string, Millis> batch;
     try
     {
+        PasswordRecovery::instance().removeExpired();
         AdminDao::expire(now);
         {
             std::lock_guard<std::mutex> lock(activityLock);
@@ -230,6 +232,38 @@ void handle(const Value &q, const std::string &cookie, const Callback &cb)
     auto id = field(q, "id"), query = field(q, "query");
     require(query.size() <= 200 && id.size() <= 20 &&
             id.find_first_not_of("0123456789") == std::string::npos);
+    if (action == "revealRecovery")
+    {
+        require(!query.empty() && !id.empty());
+        const auto code = PasswordRecovery::instance().reveal(query, id);
+        if (code.empty()) throw 410;
+        AdminDao::event({"", "revealRecovery", owner, query, "", now});
+        out["securityCode"] = code;
+        return reply(cb, 200, out);
+    }
+    if (action == "recovery" || action == "me" || action == "pulse" || action == "overview")
+    {
+        const auto tick = PasswordRecovery::Clock::now();
+        const auto records = PasswordRecovery::instance().list(tick);
+        out["pendingCount"] = static_cast<int>(records.size());
+        if (!records.empty()) out["latestAccount"] = records.front().account;
+        if (action == "recovery")
+        {
+            out["rows"] = Value(Json::arrayValue);
+            for (int i = offset; i < offset + 20 && i < static_cast<int>(records.size()); ++i)
+            {
+                const auto &record = records[i];
+                Value row;
+                row["account"] = record.account;
+                row["id"] = std::to_string(record.serial);
+                const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    record.expires - tick).count();
+                row["expires"] = Json::UInt64(now + remaining);
+                out["rows"].append(row);
+            }
+            return reply(cb, 200, out);
+        }
+    }
     if (action == "users" || action == "detail")
     {
         const bool detail = action == "detail";
@@ -268,13 +302,16 @@ void handle(const Value &q, const std::string &cookie, const Callback &cb)
         const auto digest = encrypt.sha256Encrypt("123456", salt);
         // Keep new WebSocket authentication out until commit or rollback.
         std::unique_lock<std::shared_mutex> gate;
+        std::string target;
         if (!AdminDao::resetPassword(id, version, {"", action, owner, "", reason, now}, digest, salt,
                 [&](const std::string &account) {
+                    target = account;
                     gate = ChatWSServer::tryLockOffline(account);
                     if (!gate) throw 423;
                     return true;
                 }))
             throw 409;
+        PasswordRecovery::instance().cancel(target);
     }
     else if (action == "ban" || action == "unban" || action == "kick")
     {
@@ -293,6 +330,7 @@ void handle(const Value &q, const std::string &cookie, const Callback &cb)
         const auto target = AdminDao::change(id, version, {"", action, owner, "", reason, now, until});
         if (target.empty())
             throw 409;
+        if (action == "ban") PasswordRecovery::instance().cancel(target);
         if (action != "unban")
             ChatWSServer::revokeAccount(target);
     }

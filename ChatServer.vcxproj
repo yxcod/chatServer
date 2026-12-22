@@ -319,6 +319,7 @@
     <ClInclude Include="JwtTokenUtil.h" />
     <ClInclude Include="Logger.h" />
     <ClInclude Include="AdminModel.h" />
+    <ClInclude Include="PasswordRecovery.h" />
     <ClInclude Include="AdminAuth.h" />
     <ClInclude Include="AdminDao.h" />
     <ClInclude Include="AdminService.h" />

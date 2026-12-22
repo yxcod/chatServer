@@ -46,6 +46,9 @@
     <ClInclude Include="AdminModel.h">
       <Filter>源文件</Filter>
     </ClInclude>
+    <ClInclude Include="PasswordRecovery.h">
+      <Filter>源文件</Filter>
+    </ClInclude>
     <ClInclude Include="AdminAuth.h">
       <Filter>源文件</Filter>
     </ClInclude>

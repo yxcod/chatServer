@@ -18,8 +18,9 @@ public:
 	Json::Value login(const std::string& account,const std::string& password);
 	//修改密码
 	Json::Value changePassword(const std::string& account, const std::string& oldPassword, const std::string& newPassword);
-	// 忘记密码：前端完成安全码校验后重置密码
-	Json::Value resetPassword(const std::string& account, const std::string& newPassword);
+    Json::Value requestRecoveryCode(const std::string& account);
+    Json::Value resetPassword(const std::string& account, const std::string& newPassword,
+                              const std::string& securityCode);
 	// 在当前路径下的 imageData / videoData / fileData 目录中，
 	// 为传入的 name 创建对应子目录（不存在则自动创建）
 	void createUserDataDirectories(const std::string& name) const;

@@ -118,6 +118,18 @@ int main(){
     assert(!AdminDao::change("1","13",ban).empty());
     assert(!reset("1","14",false));
     assert(AdminDao::events("audit","fixture",0).rows.at(1).kind=="resetPassword");
+    assert(!login.recoverPassword(login.loginAccount("fixture"),"invalid","salt"));
+    assert(AdminDao::change("1","14",release)=="fixture");
+    const auto old=login.loginAccount("FIXTURE");
+    assert(old.canonical=="fixture");
+    auto salt=encrypt.generateSalt();
+    const auto digest=encrypt.sha256Encrypt("recovered",salt);
+    assert(!login.recoverPassword(credentials,digest,salt));
+    assert(login.recoverPassword(old,digest,salt));
+    assert(!login.recoverPassword(old,digest,salt));
+    auto fresh=login.loginAccount("fixture");
+    assert(fresh.sessionVersion==old.sessionVersion+1 && !login.isSessionActive("fixture",old.sessionVersion));
+    assert(encrypt.verifyPassword("recovered",fresh.password,fresh.salt));
 }
 CPP
 ${CXX:-c++} -std=c++17 -I"$JDBC_PREFIX/include" -L"$JDBC_PREFIX/lib64" -L"$JDBC_PREFIX/lib" \

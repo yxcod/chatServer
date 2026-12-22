@@ -12,6 +12,7 @@ bool isSensitiveLogField(std::string field)
     std::transform(field.begin(), field.end(), field.begin(),
                    [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
     return field.find("password") != std::string::npos ||
+           field.find("securitycode") != std::string::npos ||
            field.find("token") != std::string::npos ||
            field.find("authorization") != std::string::npos ||
            field.find("secret") != std::string::npos;

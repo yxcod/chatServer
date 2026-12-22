@@ -28,7 +28,9 @@ export type EventRow = {
 }
 export type Page<T> = { rows: T[]; total: number }
 export type Detail = Page<Account> & { history: Page<EventRow>; logins: Page<EventRow> }
-export type Stats = {
+export type Pending = { pendingCount: number; latestAccount?: string }
+export type Recovery = { id: string; account: string; expires: number }
+export type Stats = Pending & {
   total: number
   banned: number
   deleted: number
@@ -70,6 +72,7 @@ export async function request<T>(action: string, fields: Record<string, unknown>
       403: '管理入口未授权，请检查站点和代理配置',
       404: '找不到此账号或管理接口',
       409: '账号状态已变更，请刷新详情后重试',
+      410: '安全码已失效，请刷新申请列表',
       423: '用户当前在线，请先强制下线，再重新打开账号详情',
       429: '登录尝试过多，请五分钟后再试',
       500: '请求未完成，请检查服务端运行日志',
@@ -98,6 +101,7 @@ export const labels: Record<string, string> = {
   unban: '解除封禁',
   kick: '强制下线',
   resetPassword: '重置密码',
+  revealRecovery: '查看找回密码安全码',
   expire: '到期解封',
   view: '查看详情',
   signin: '管理员登录',

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import {
+  Bell,
   MessagesSquare,
   LayoutDashboard,
   UsersRound,
@@ -31,6 +32,8 @@ import {
   stateName,
   labels,
   type Stats,
+  type Pending,
+  type Recovery,
   type Account,
   type EventRow,
   type Page,
@@ -38,6 +41,7 @@ import {
 } from './api'
 import Chart from './Chart.vue'
 const subtitles: Record<string, string> = {
+  recovery: '仅显示有效申请 · 请先核实账号归属，再向用户提供安全码',
   users: '查询账号资料，管理登录会话与封禁状态',
   overview: '用户增长与在线情况 · 北京时间',
   penalty: '查看封禁、解封和强制下线记录',
@@ -48,6 +52,7 @@ const subtitles: Record<string, string> = {
 const nav = [
   { key: 'overview', title: '数据概览', icon: LayoutDashboard },
   { key: 'users', title: '用户管理', icon: UsersRound },
+  { key: 'recovery', title: '安全码申请', icon: Bell },
   { key: 'penalty', title: '处罚记录', icon: ShieldBan },
   { key: 'login', title: '登录日志', icon: KeyRound },
   { key: 'audit', title: '操作审计', icon: ScrollText },
@@ -113,7 +118,55 @@ let seq = 0,
   timer: number,
   toastTimer: number,
   lastAction = Date.now()
+const pending = ref<Pending>({ pendingCount: 0 })
+const recoveries = ref<Recovery[]>([])
+const revealed = ref<{ id: string; code: string }>()
+let hideTimer: number
+function updateNotice(data: Pending) {
+  pending.value = { pendingCount: data.pendingCount || 0, latestAccount: data.latestAccount }
+}
+async function checkNotice() {
+  if (!owner.value || document.hidden || loading.value || saving.value) return
+  const token = seq
+  try {
+    const data = await request<Pending>('me')
+    if (token === seq) updateNotice(data)
+  } catch (e) {
+    if (token === seq && e instanceof ApiError && e.status === 401) fail(e)
+  }
+}
+function conceal() {
+  revealed.value = undefined
+  window.clearTimeout(hideTimer)
+}
+async function reveal(row: Recovery) {
+  const token = ++seq
+  conceal()
+  error.value = ''
+  lastAction = Date.now()
+  loading.value = true
+  try {
+    const data = await request<{ securityCode: string; now: number }>('revealRecovery', {
+      id: row.id, query: row.account, interactive: true,
+    })
+    if (token !== seq || document.hidden) return
+    revealed.value = { id: row.id, code: data.securityCode }
+    hideTimer = window.setTimeout(conceal, Math.min(15000, row.expires - data.now))
+  } catch (e) {
+    if (token === seq) fail(e)
+  } finally {
+    if (token === seq) loading.value = false
+  }
+}
+function visibilityChanged() {
+  if (document.hidden) conceal()
+  else if (current.value === 'recovery') refresh(true)
+  else checkNotice()
+}
 function clear() {
+  conceal()
+  pending.value = { pendingCount: 0 }
+  recoveries.value = []
   ++seq
   owner.value = ''
   password.value = ''
@@ -160,7 +213,7 @@ async function logout() {
     fail(e)
   }
 }
-async function refresh(auto = false) {
+async function refresh(auto = false): Promise<void> {
   if (!owner.value || saving.value || (!auto && detail.value)) return
   if (auto && (loading.value || document.hidden || detail.value)) return
   const key = current.value,
@@ -187,9 +240,25 @@ async function refresh(auto = false) {
       people.value = data.rows
       total.value = data.total
       stat.value = s
+      updateNotice(s)
+    } else if (key === 'recovery') {
+      const data = await request<Pending & { rows: Recovery[] }>('recovery', { page: page.value, interactive })
+      if (seq !== token) return
+      updateNotice(data)
+      total.value = data.pendingCount
+      recoveries.value = data.rows
+      if (!data.rows.some((r) => r.id === revealed.value?.id)) conceal()
+      if (page.value > pages.value) {
+        page.value = pages.value
+        loading.value = false
+        return refresh(auto)
+      }
     } else if (key === 'overview' || key === 'monitor') {
       const data = await request<Stats>(key === 'monitor' ? 'pulse' : 'overview', { interactive })
-      if (seq === token) stat.value = { ...stat.value, ...data }
+      if (seq === token) {
+        stat.value = { ...stat.value, ...data }
+        updateNotice(data)
+      }
     } else {
       const data = await request<Page<EventRow>>('events', {
         scope: key,
@@ -214,6 +283,8 @@ function go(key: string, s = -1, account = '') {
   menu.value = false
   detail.value = undefined
   confirm.value = ''
+  conceal()
+  recoveries.value = []
   current.value = key
   state.value = s
   query.value = filter.value = account
@@ -316,6 +387,7 @@ function escape(e: KeyboardEvent) {
   if (e.key === 'Escape') close()
 }
 onMounted(async () => {
+  document.addEventListener('visibilitychange', visibilityChanged)
   document.addEventListener('keydown', escape)
   try {
     owner.value = (await request<{ name: string }>('me')).name
@@ -333,10 +405,14 @@ onMounted(async () => {
       return
     }
     elapsed += 5
-    if (current.value === 'monitor' || (current.value === 'overview' && elapsed % 30 === 0)) refresh(true)
+    if (current.value === 'monitor' || (current.value === 'overview' && elapsed % 30 === 0) ||
+        (current.value === 'recovery' && elapsed % 15 === 0)) refresh(true)
+    else if (elapsed % 15 === 0) checkNotice()
   }, 5000)
 })
 onUnmounted(() => {
+  conceal()
+  document.removeEventListener('visibilitychange', visibilityChanged)
   clearInterval(timer)
   clearTimeout(toastTimer)
   document.removeEventListener('keydown', escape)
@@ -394,7 +470,7 @@ onUnmounted(() => {
     <aside :inert="!!selected" :class="{ show: menu }">
       <div class="brand"><MessagesSquare />全信管理中心</div>
       <template v-for="(n, i) in nav" :key="n.key">
-        <small v-if="[0, 1, 3].includes(i)">{{
+        <small v-if="[0, 1, 4].includes(i)">{{
           i === 0 ? '工作台' : i === 1 ? '账号管理' : '系统运维'
         }}</small>
         <button :class="{ chosen: current === n.key }" @click="go(n.key)">
@@ -416,6 +492,10 @@ onUnmounted(() => {
         <button @click="refresh()" :disabled="loading"><RefreshCw :class="{ spin: loading }" />刷新</button>
       </header>
       <article>
+        <button v-if="pending.pendingCount && current !== 'recovery'" class="notice" @click="go('recovery')">
+          <Bell :size="18" /><span>{{ pending.latestAccount }} 申请了找回密码安全码 · 待处理 {{ pending.pendingCount }} 条</span>
+          <ChevronRight :size="17" />
+        </button>
         <h1>{{ title }}</h1>
         <p class="subtitle">{{ subtitles[current] }}</p>
         <div v-if="error && !selected" class="alert" role="alert">{{ error }}</div>
@@ -481,6 +561,23 @@ onUnmounted(() => {
             <p>CPU 需要两次采样。未获取到的指标显示为 —。</p>
           </section>
         </template>
+        <section v-else-if="current === 'recovery'">
+          <div v-if="!recoveries.length" class="empty">{{ loading ? '正在加载…' : '暂无有效的安全码申请' }}</div>
+          <div v-for="row in recoveries" :key="row.id" class="recovery-row">
+            <div><strong>{{ row.account }}</strong>
+              <div>申请于 {{ date(row.expires - 900000) }} · {{ date(row.expires) }} 到期</div>
+            </div>
+            <template v-if="revealed?.id === row.id">
+              <b>{{ revealed.code }}</b><button @click="conceal">隐藏</button>
+            </template>
+            <button v-else :disabled="loading" @click="reveal(row)"><KeyRound :size="16" />查看安全码</button>
+          </div>
+          <div class="pager" v-if="pages > 1">
+            <button :disabled="loading || page === 1" @click="movePage(-1)">上一页</button>
+            {{ page }} / {{ pages }}
+            <button :disabled="loading || page === pages" @click="movePage(1)">下一页</button>
+          </div>
+        </section>
         <section v-else class="list">
           <form class="tools" @submit.prevent="search">
             <div class="search">

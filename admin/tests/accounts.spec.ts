@@ -64,3 +64,47 @@ for (const width of [390, 1440]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
   })
 }
+
+for (const width of [390, 1440]) {
+  test('安全码提醒、按需查看和隐藏 ' + width, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    const now = Date.now()
+    const row = { id: '7', account: 'fixture', expires: now + 900000 }
+    let pending = false
+    let reads = 0
+    await page.clock.install()
+    await page.route('**/api/admin/v1', async (r) => {
+      const q = r.request().postDataJSON()
+      const notice = { pendingCount: pending ? 1 : 0, latestAccount: pending ? row.account : '' }
+      if (q.action === 'revealRecovery') {
+        expect(q.query).toBe(row.account)
+        expect(q.id).toBe(row.id)
+        reads++
+      }
+      const json = ({
+        me: { name: 'test', ...notice },
+        users: { rows: [], total: 0 },
+        overview: { ...notice, now },
+        recovery: { ...notice, rows: pending ? [row] : [] },
+        revealRecovery: { securityCode: '0023', now },
+      } as Record<string, unknown>)[q.action]
+      await r.fulfill({ json })
+    })
+    await page.goto('/')
+    await expect(page.getByText('累计注册')).toBeVisible()
+    pending = true
+    await page.clock.runFor(16000)
+    await page.getByText(/fixture 申请了找回密码安全码/).click()
+    await expect(page.getByText('查看安全码')).toBeVisible()
+    expect(reads).toBe(0)
+    await page.getByText('查看安全码').click()
+    await expect(page.getByText('0023')).toBeVisible()
+    expect(reads).toBe(1)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+    await page.clock.runFor(16000)
+    await expect(page.getByText('0023')).toHaveCount(0)
+    pending = false
+    await page.getByText('刷新', { exact: true }).click()
+    await expect(page.getByText('暂无有效的安全码申请')).toBeVisible()
+  })
+}

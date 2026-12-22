@@ -53,7 +53,7 @@ LoginInfo LoginDao::loginAccount(const std::string& account)
     try
     {
         std::string selectSql =
-            "SELECT password, isBan, salt, sessionVersion "
+            "SELECT userAccount, password, isBan, salt, sessionVersion "
             "FROM login WHERE userAccount = ?";
         std::unique_ptr<sql::PreparedStatement> pstmt(
             con->prepareStatement(selectSql));
@@ -62,11 +62,12 @@ LoginInfo LoginDao::loginAccount(const std::string& account)
         std::unique_ptr<sql::ResultSet> res(pstmt->executeQuery());
         if (res->next())
         {
-            info.found = true;
+            info.canonical = res->getString("userAccount");
             info.password = res->getString("password");
             info.isBan = res->getInt("isBan");
             info.salt = res->getString("salt");
             info.sessionVersion = res->getUInt64("sessionVersion");
+            info.found = true;
         }
     }
     catch (...)
@@ -174,4 +175,19 @@ int LoginDao::changePassword(const std::string& account, const std::string& newP
     {
         return 0;
     }
+}
+
+bool LoginDao::recoverPassword(const LoginInfo& previous, const std::string& digest, const std::string& salt)
+{
+    auto con = Logger::GetInstance().createConnection();
+    std::unique_ptr<sql::PreparedStatement> update(con->prepareStatement(
+        "UPDATE login SET password=?,salt=?,sessionVersion=sessionVersion+1 "
+        "WHERE userAccount=? AND isBan=0 AND sessionVersion=? AND password=? AND salt=?"));
+    update->setString(1, digest);
+    update->setString(2, salt);
+    update->setString(3, previous.canonical);
+    update->setUInt64(4, previous.sessionVersion);
+    update->setString(5, previous.password);
+    update->setString(6, previous.salt);
+    return update->executeUpdate() == 1;
 }

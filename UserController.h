@@ -5,6 +5,7 @@
 #include "UserInfoService.h"
 #include "UserLoginService.h"
 #include "AdminService.h"
+#include "PasswordRecovery.h"
 #include "AccountDeletionService.h"
 #include "JwtTokenUtil.h"
 using namespace drogon;
@@ -18,6 +19,8 @@ public:
 	ADD_METHOD_TO(UserController::getUserInfo, "/api/user/userInfo", Post);
 	ADD_METHOD_TO(UserController::userPasswordChange, "/api/user/passwordModify", Post);
 	ADD_METHOD_TO(UserController::userPasswordReset, "/api/user/passwordReset", Post);
+    ADD_METHOD_TO(UserController::userPasswordReset, "/api/user/recoverPassword", Post);
+    ADD_METHOD_TO(UserController::userPasswordReset, "/api/user/requestRecoveryCode", Post);
 	ADD_METHOD_TO(UserController::userInfoChange, "/api/user/userInfoModify", Post);
 	ADD_METHOD_TO(UserController::deleteAccount, "/api/user/deleteAccount", Post);
 	METHOD_LIST_END
@@ -144,28 +147,36 @@ public:
 		UserLoginService login;
 		callback(HttpResponse::newHttpJsonResponse(login.changePassword(userAccount, oldPassword, newPassword)));
 	}
-	// 忘记密码重置。安全码按照产品需求仅由前端校验，此接口只接收重置结果。
-	void userPasswordReset(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& callback) {
-		auto json = req->getJsonObject();
-		Json::Value responseData;
-		if (!json || !json->isMember("userName") || !json->isMember("newPassword")) {
-			responseData["code"] = 99;
-			callback(HttpResponse::newHttpJsonResponse(responseData));
-			return;
-		}
-
-		const std::string userAccount = (*json)["userName"].asString();
-		const std::string newPassword = (*json)["newPassword"].asString();
-		if (userAccount.empty() || newPassword.length() < 6) {
-			responseData["code"] = 99;
-			callback(HttpResponse::newHttpJsonResponse(responseData));
-			return;
-		}
-
-		UserLoginService login;
-		callback(HttpResponse::newHttpJsonResponse(
-			login.resetPassword(userAccount, newPassword)));
-	}
+    // The legacy route must also require a code. New clients use a distinct route
+    // so they cannot silently reset without verification on an outdated server.
+    void userPasswordReset(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& callback) {
+        Json::Value result;
+        result["code"] = 99;
+        try {
+            const auto json = req->getJsonObject();
+            auto field = [&](const char* key) -> std::string {
+                return json && json->isObject() && (*json)[key].isString() ? (*json)[key].asString() : "";
+            };
+            const auto account = field("userName");
+            const auto password = field("newPassword");
+            const auto code = field("securityCode");
+            const bool issue = req->path() == "/api/user/requestRecoveryCode";
+            if (!PasswordRecovery::instance().allow(req->peerAddr().toIp())) {
+                result["code"] = 106;
+            } else if (!account.empty() && account.size() <= 200 &&
+                       account.find(char(0)) == std::string::npos) {
+                UserLoginService login;
+                if (issue)
+                    result = login.requestRecoveryCode(account);
+                else if (password.size() >= 6 && password.size() <= 1024 &&
+                         code.size() == 4 && code.find_first_not_of("0123456789") == std::string::npos)
+                    result = login.resetPassword(account, password, code);
+            }
+        } catch (...) {
+            result["code"] = 101;
+        }
+        callback(HttpResponse::newHttpJsonResponse(result));
+    }
 	//修改个人信息
 	void userInfoChange(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& callback) {
 		auto json = req->getJsonObject();
