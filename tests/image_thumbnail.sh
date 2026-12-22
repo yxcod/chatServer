@@ -28,10 +28,51 @@ ${CXX:-c++} -std=c++17 -I. -O2 ImageThumbnail.cpp -framework ImageIO -framework 
 #include <fstream>
 #include <iostream>
 #include <chrono>
+#include <thread>
+#include <map>
 using namespace api::thumbnail;
 int main(int argc, char** argv) {
     namespace fs = std::filesystem;
     fs::current_path(argv[1]);
+    assert(sideFor("2") == 448 && sideFor("9999999") == 448 && sideFor("320") == 320);
+    assert(uploadSide("head_123.jpg") == 128 && uploadSide("a_moment_123.png") == 320);
+    assert(uploadSide("a_space_cover_1.png") == 960 && uploadSide("chat.png") == 448);
+    const auto tag = version("1024.png");
+    assert(validator(tag, 320) != validator(tag, 448) && validator(tag, 0) == tag);
+    const fs::path cache = ".bigchat-previews-v2";
+    const auto entries = [&] {
+        std::map<fs::path, fs::file_time_type> files;
+        if (fs::exists(cache)) for (const auto& entry : fs::directory_iterator(cache)) {
+            if (entry.path().extension() != ".bcp") continue;
+            assert(entry.file_size() <= 128*1024);
+            files[entry.path()] = entry.last_write_time();
+        }
+        return files;
+    };
+    assert(markPrivate("1024.png") && isPrivate(tag));
+    assert(!jpeg("1024.png", tag, false).empty() && entries().empty());
+    forgetPrivate(tag);
+    assert(!isPrivate(tag));
+    assert(!jpeg("1024.png", tag, true).empty() && entries().empty());
+    for (unsigned side : {128,320,448,960}) {
+        const auto data = jpeg("1024.png", tag, false, side);
+        assert(!data.empty());
+        std::ofstream(std::to_string(side)+".jpg", std::ios::binary).write(data.data(),data.size());
+    }
+    const auto before = entries();
+    assert(before.size() >= 3 && before.size() <= 4);
+    // A fresh worker has no memory entries. A disk hit must not rewrite the file.
+    std::thread fresh([&] { assert(!jpeg("1024.png", tag, false, 320).empty()); });
+    fresh.join();
+    assert(entries() == before);
+    fs::copy_file("1200.png", "replace.png");
+    const auto old = jpeg("replace.png",version("replace.png"),false,128);
+    fs::copy_file("1024.png","replace.png",fs::copy_options::overwrite_existing);
+    assert(old != jpeg("replace.png",version("replace.png"),false,128));
+    fs::remove("replace.png");
+    erase("replace.png");
+    erase("1024.png");
+    assert(entries().empty());
     for(const auto& name:{"1024","1200","600"}) {
         const auto path=std::string(name)+".png";
         const auto start=std::chrono::steady_clock::now();
@@ -61,6 +102,9 @@ int main(int argc, char** argv) {
 CPP
 "$tmp/check" "$tmp" "$@"
 dimensions() { sips -g pixelWidth -g pixelHeight "$1" | awk '/pixelWidth/{w=$2}/pixelHeight/{print w"x"$2}'; }
+for side in 128 320 448 960; do
+    test "$(dimensions "$tmp/$side.jpg")" = "${side}x${side}"
+done
 test "$(dimensions "$tmp/1024.png.jpg")" = 448x448
 test "$(dimensions "$tmp/1200.png.jpg")" = 448x224
 test "$(dimensions "$tmp/600.png.jpg")" = 224x448

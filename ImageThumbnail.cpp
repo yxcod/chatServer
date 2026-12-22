@@ -3,6 +3,9 @@
 #include <cstdint>
 #include <deque>
 #include <vector>
+#include <fstream>
+#include <mutex>
+#include <sstream>
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -21,8 +24,9 @@
 
 namespace api::thumbnail {
 namespace {
-constexpr unsigned maxSide = 448;
-constexpr unsigned targetBytes = 80 * 1024;
+unsigned budget(unsigned side) {
+    return (side == 128 ? 10u : side == 320 ? 30u : side == 960 ? 120u : 60u) * 1024;
+}
 bool validSize(unsigned width, unsigned height) {
     return width && height && width <= 32768 && height <= 32768 &&
         std::uint64_t(width) * height <= 50000000;
@@ -80,7 +84,7 @@ std::string encode(IWICImagingFactory* factory, unsigned w, unsigned h,
     return bytes;
 }
 
-std::string render(const std::filesystem::path& path) {
+std::string render(const std::filesystem::path& path, unsigned maxSide) {
     const HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(init) && init != RPC_E_CHANGED_MODE) return {};
     struct Apartment {
@@ -98,7 +102,7 @@ std::string render(const std::filesystem::path& path) {
         FAILED(decoder->GetFrame(0, &frame)) || FAILED(frame->GetSize(&width, &height)) ||
         !validSize(width, height)) return {};
     const auto divisor = (std::max)({maxSide, width, height});
-    const auto scale = [divisor](unsigned n) {return (std::max)(1u, (n*maxSide+divisor/2)/divisor);};
+    const auto scale = [divisor, maxSide](unsigned n) {return (std::max)(1u, (n*maxSide+divisor/2)/divisor);};
     ComPtr<IWICBitmapScaler> scaler;
     if (FAILED(factory->CreateBitmapScaler(&scaler)) ||
         FAILED(scaler->Initialize(frame.Get(), scale(width), scale(height),
@@ -126,7 +130,7 @@ std::string render(const std::filesystem::path& path) {
         for (unsigned c=0; c<3; ++c) data[3*i+c] = static_cast<BYTE>(white+data[4*i+c]);
     }
     auto out = encode(factory.Get(), width, height, data.data(), 0.72f);
-    if (out.size()>targetBytes) out = encode(factory.Get(), width, height, data.data(), 0.48f);
+    if (out.size()>budget(maxSide)) out = encode(factory.Get(), width, height, data.data(), 0.48f);
     return out;
 }
 #elif defined(__APPLE__)
@@ -135,7 +139,7 @@ template<class T> struct ScopedCF {
     T ref;
     ~ScopedCF() { if (ref) CFRelease(ref); }
 };
-std::string render(const std::filesystem::path& path) {
+std::string render(const std::filesystem::path& path, unsigned maxSide) {
     ScopedCF<CFURLRef> url{CFURLCreateFromFileSystemRepresentation(nullptr,
         reinterpret_cast<const UInt8*>(path.c_str()), path.native().size(), false)};
     if (!url.ref) return {};
@@ -169,37 +173,154 @@ std::string render(const std::filesystem::path& path) {
         CGImageDestinationAddImage(dest.ref,image.ref,settings.ref);
         if (!CGImageDestinationFinalize(dest.ref)) return {};
         const auto length = CFDataGetLength(data.ref);
-        if (length<=targetBytes || quality<0.5)
+        if (length<=budget(maxSide) || quality<0.5)
             return {reinterpret_cast<const char*>(CFDataGetBytePtr(data.ref)),static_cast<size_t>(length)};
     }
     return {};
 }
 #else
-std::string render(const std::filesystem::path&) { return {}; }
+std::string render(const std::filesystem::path&, unsigned) { return {}; }
 #endif
 }
 
-std::string jpeg(const std::filesystem::path& path, const std::string& sourceEtag,
-                 bool privacy) {
-    // One worker owns this bounded cache. Never write derivatives to the media
-    // directory: deleting a source also prevents any future preview requests.
-    struct Entry { std::filesystem::path path; std::string etag, bytes; };
+namespace {
+namespace fs = std::filesystem;
+constexpr unsigned sizes[] = {128, 320, 448, 960};
+constexpr unsigned maxEntry = 128 * 1024;
+const fs::path root = "./.bigchat-previews-v2";
+std::mutex diskMutex;
+
+fs::path marker(const std::string& tag) {
+    // Version is generated locally from file size and mtime, never a URL.
+    return root / (tag.substr(1, tag.size()-2) + ".private");
+}
+
+std::string identity(const fs::path& path, unsigned side) {
+    return fs::absolute(path).lexically_normal().generic_u8string() + "|" + std::to_string(side) + "|";
+}
+
+// Fixed slots avoid a directory scan, an unbounded index or a cleanup thread.
+// Collisions only evict an entry. Always compare the full key before use.
+fs::path slot(const std::string& id) {
+    std::uint32_t hash = 2166136261u;
+    for (unsigned char c : id) hash = (hash ^ c) * 16777619u;
+    return root / (std::to_string(hash % 16384) + ".bcp");
+}
+
+std::string readDisk(const std::string& id, const std::string& tag) {
+    std::lock_guard<std::mutex> lock(diskMutex);
+    std::ifstream file(slot(id), std::ios::binary | std::ios::ate);
+    if (!file) return {};
+    const auto length = static_cast<std::streamoff>(file.tellg());
+    const auto key = id + tag + "\n";
+    if (length <= static_cast<std::streamoff>(key.size()+4) || length > maxEntry) return {};
+    std::string data(static_cast<size_t>(length), '\0');
+    file.seekg(0);
+    if (!file.read(data.data(), length) || data.compare(0, key.size(), key) != 0 ||
+        data.compare(key.size(), 2, "\xff\xd8") || data.compare(data.size()-2, 2, "\xff\xd9")) return {};
+    return data.substr(key.size());
+}
+
+void saveDisk(const fs::path& path, const std::string& id, const std::string& tag,
+              const std::string& bytes) {
+    if (id.size()+tag.size()+1+bytes.size() > maxEntry) return;
+    std::lock_guard<std::mutex> lock(diskMutex);
+    if (version(path) != tag || isPrivate(tag)) return;
+    std::error_code ec;
+    fs::create_directories(root, ec);
+    if (ec) return;
+    const auto target = slot(id);
+    const auto temp = root / "pending.tmp";
+    std::ofstream file(temp, std::ios::binary | std::ios::trunc);
+    if (!file) return;
+    file << id << tag << '\n' << bytes;
+    file.close();
+    if (file) fs::rename(temp, target, ec);
+    if (!file || ec) fs::remove(temp, ec);
+}
+}
+
+unsigned sideFor(const std::string& requested) {
+    for (unsigned size : sizes) if (requested == std::to_string(size)) return size;
+    return 448;
+}
+
+unsigned uploadSide(const std::string& name) {
+    if (name.rfind("head_", 0) == 0 || name == "head.jpg") return 128;
+    if (name.find("_space_cover_") != std::string::npos) return 960;
+    if (name.find("_moment_") != std::string::npos) return 320;
+    return 448;
+}
+
+std::string version(const fs::path& path) {
+    std::ostringstream stream;
+    stream << '"' << std::hex << fs::file_size(path) << '-'
+           << static_cast<long long>(fs::last_write_time(path).time_since_epoch().count()) << '"';
+    return stream.str();
+}
+
+std::string validator(const std::string& sourceVersion, unsigned side) {
+    if (!side) return sourceVersion;
+    return "\"thumb2-" + std::to_string(side) + "-" + sourceVersion.substr(1);
+}
+
+bool markPrivate(const fs::path& path) noexcept {
+    try {
+        fs::create_directories(root);
+        return std::ofstream(marker(version(path)), std::ios::binary).good();
+    } catch (...) { return false; }
+}
+
+bool isPrivate(const std::string& sourceVersion) {
+    std::error_code ec;
+    return fs::exists(marker(sourceVersion), ec) || ec;
+}
+
+void forgetPrivate(const std::string& sourceVersion) noexcept {
+    try { fs::remove(marker(sourceVersion)); } catch (...) {}
+}
+
+void erase(const fs::path& path) noexcept {
+    try {
+        std::lock_guard<std::mutex> lock(diskMutex);
+        for (unsigned size : sizes) {
+            const auto id = identity(path, size);
+            const auto target = slot(id);
+            std::ifstream file(target, std::ios::binary);
+            std::string prefix(id.size(), '\0');
+            if (file.read(prefix.data(), prefix.size()) && prefix == id) {
+                file.close();
+                fs::remove(target);
+            }
+        }
+    } catch (...) {} // Best effort. Serving still requires the source file.
+}
+
+std::string jpeg(const fs::path& path, const std::string& sourceEtag,
+                 bool privacy, unsigned side) {
+    struct Entry { std::string id, tag, bytes; };
     thread_local std::deque<Entry> cache;
     thread_local size_t cachedBytes = 0;
-    if (!privacy) {
-        for (const auto& item : cache)
-            if (item.path == path && item.etag == sourceEtag) return item.bytes;
+    side = sideFor(std::to_string(side));
+    if (privacy || isPrivate(sourceEtag)) {
+        auto bytes = render(path, side);
+        return bytes.size() < fs::file_size(path) ? bytes : std::string{};
     }
-    auto bytes = render(path);
-    if (bytes.empty() || bytes.size() >= std::filesystem::file_size(path)) return {};
-    if (!privacy) {
-        while (!cache.empty() && (cache.size()>=512 || cachedBytes+bytes.size()>24*1024*1024)) {
-            cachedBytes -= cache.front().bytes.size();
-            cache.pop_front();
-        }
-        cache.push_back({path,sourceEtag,bytes});
-        cachedBytes += bytes.size();
+    const auto id = identity(path, side);
+    for (const auto& item : cache)
+        if (item.id == id && item.tag == sourceEtag) return item.bytes;
+    auto bytes = readDisk(id, sourceEtag);
+    if (bytes.empty()) {
+        bytes = render(path, side);
+        if (bytes.empty() || bytes.size() >= fs::file_size(path)) return {};
+        saveDisk(path, id, sourceEtag, bytes);
     }
+    while (!cache.empty() && (cache.size() >= 512 || cachedBytes+bytes.size() > 24*1024*1024)) {
+        cachedBytes -= cache.front().bytes.size();
+        cache.pop_front();
+    }
+    cachedBytes += bytes.size();
+    cache.push_back({id, sourceEtag, bytes});
     return bytes;
 }
 }

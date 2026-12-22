@@ -54,3 +54,6 @@ Desktop.ini
 /admin/playwright-report/
 /AdminBuild.generated.h
 /admin.local.json
+
+# Local derived image cache
+/.bigchat-previews-v2/

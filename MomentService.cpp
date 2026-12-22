@@ -1,4 +1,5 @@
 #include "MomentService.h"
+#include "ImageThumbnail.h"
 
 #include <algorithm>
 #include <cctype>
@@ -225,8 +226,10 @@ void removeMomentMediaFiles(const std::string& userName,
             continue;
         }
         std::error_code error;
-        fs::remove((image ? fs::path("./imageData") : fs::path("./videoData")) /
-            userName / fileName, error);
+        const auto source = (image ? fs::path("./imageData") : fs::path("./videoData")) /
+            userName / fileName;
+        fs::remove(source, error);
+        if (image) api::thumbnail::erase(source);
         if (error)
         {
             std::cerr << "Remove moment media failed: " << error.message() << '\n';

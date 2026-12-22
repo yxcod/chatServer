@@ -1,5 +1,6 @@
 #include "GroupResourceController.h"
 #include "FilesController.h"
+#include "ImageThumbnail.h"
 
 #include <algorithm>
 #include <atomic>
@@ -203,6 +204,7 @@ void GroupResourceController::upload(const drogon::HttpRequestPtr& req,
         resource.setUploaderId(userName); resource.setCreatedAt(now);
         if (!GroupResourceDao().insert(resource)) throw std::runtime_error("database insert failed");
         Json::Value value; value["code"] = 100; value["data"] = toJson(resource, userName, false);
+        if (type == 2 && mime.rfind("image/", 0) == 0) api::warmPreview(target, 320);
         callback(drogon::HttpResponse::newHttpJsonResponse(value));
     }
     catch (const std::exception& error)
@@ -379,7 +381,9 @@ void GroupResourceController::remove(const drogon::HttpRequestPtr& req,
         if (!role || (operatorId != resource->getUploaderId() && *role < 1)) { callback(reply(403, "No permission to delete", drogon::k403Forbidden)); return; }
         if (!GroupResourceDao().markDeleted(resourceId, operatorId, Logger::GetInstance().getcurrentTime())) { callback(reply(409, "Already deleted", drogon::k409Conflict)); return; }
         std::error_code ignored;
-        std::filesystem::remove(kResourceRoot / std::to_string(resource->getGroupId()) / resource->getStoredName(), ignored);
+        const auto source = kResourceRoot / std::to_string(resource->getGroupId()) / resource->getStoredName();
+        std::filesystem::remove(source, ignored);
+        if (resource->getMimeType().rfind("image/", 0) == 0) api::thumbnail::erase(source);
         if (!resource->getCoverStoredName().empty())
             std::filesystem::remove(kResourceRoot / std::to_string(resource->getGroupId()) /
                 resource->getCoverStoredName(), ignored);

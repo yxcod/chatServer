@@ -6,6 +6,8 @@
 using namespace drogon;
 
 namespace api {
+	void warmPreview(const std::filesystem::path& path, unsigned side) noexcept;
+
 	// Only call after checking access, file location and type.
 	void serveImage(const HttpRequestPtr& req, const std::filesystem::path& filePath,
 		const std::string& mime, std::function<void(const HttpResponsePtr&)>&& callback);

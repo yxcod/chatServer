@@ -7,7 +7,7 @@
 #include <cctype>
 #include <filesystem>
 #include <fstream>
-#include <sstream>
+#include <chrono>
 
 namespace {
 	constexpr std::size_t kMaxImageBytes = 5 * 1024 * 1024;
@@ -84,35 +84,34 @@ namespace {
 		return response;
 	}
 
-	std::string makeEtag(const std::filesystem::path& path) {
-		auto modified = std::filesystem::last_write_time(path).time_since_epoch().count();
-		auto size = std::filesystem::file_size(path);
-		std::ostringstream stream;
-		stream << "\"" << std::hex << size << '-'
-			<< static_cast<long long>(modified) << "\"";
-		return stream.str();
+	trantor::ConcurrentTaskQueue& previewWorker() {
+		static trantor::ConcurrentTaskQueue worker(1, "image-preview");
+		return worker;
 	}
 
 	drogon::HttpResponsePtr imageResponse(const std::filesystem::path& path,
-		const std::string& mime, bool preview, bool privacy, const std::string& validator) {
+		const std::string& mime, unsigned side, bool privacy, const std::string& validator) {
 		using namespace drogon;
-		const auto version = makeEtag(path);
-		const auto etag = preview ? "\"thumb1-" + version.substr(1) : version;
+		const auto version = api::thumbnail::version(path);
+		privacy = privacy || api::thumbnail::isPrivate(version);
+		const auto etag = api::thumbnail::validator(version, side);
 		HttpResponsePtr response;
-		if (validator == etag) {
+		if (!privacy && validator == etag) {
 			response = HttpResponse::newHttpResponse();
 			response->setStatusCode(k304NotModified);
 		} else {
-			auto bytes = preview ? api::thumbnail::jpeg(path, version, privacy) : std::string{};
+			auto bytes = side ? api::thumbnail::jpeg(path, version, privacy, side) : std::string{};
 			// The source may expire or be replaced while the worker is decoding.
-			if (preview && makeEtag(path) != version)
+			if (side && api::thumbnail::version(path) != version)
 				return jsonResponse(404, "Image changed", k404NotFound);
 			if (!bytes.empty()) {
 				response = HttpResponse::newHttpResponse();
+				response->addHeader("X-Image-Preview", std::to_string(side));
 				response->setContentTypeString("image/jpeg");
 				response->setBody(std::move(bytes));
 			} else {
 				response = HttpResponse::newFileResponse(path.string());
+				if (side) response->addHeader("X-Image-Preview", "source");
 				response->setContentTypeString(mime);
 			}
 			response->addHeader("X-Content-Type-Options", "nosniff");
@@ -319,20 +318,29 @@ namespace api {
 	void serveImage(const HttpRequestPtr& req, const std::filesystem::path& filePath,
 		const std::string& mime, std::function<void(const HttpResponsePtr&)>&& callback)
 	{
-		const bool preview = req->getParameter("thumb") == "1";
+		const auto side = req->getParameter("thumb") == "1"
+			? thumbnail::sideFor(req->getParameter("side")) : 0u;
 		const bool privacy = req->getParameter("privacy") == "1";
 		// Serialize CPU-heavy scaling off the event loop that also handles chat
 		// and arena traffic. Repeated requests reuse the first worker's result.
-		static trantor::ConcurrentTaskQueue previews(1, "image-preview");
-		if (preview && previews.getTaskCount() >= 256) {
+		if (side && previewWorker().getTaskCount() >= 256) {
 			callback(jsonResponse(503, "Image preview queue full", k503ServiceUnavailable));
 			return;
 		}
-		auto serve = [filePath, mime, preview, privacy, validator = req->getHeader("If-None-Match"),
+		const auto queued = std::chrono::steady_clock::now();
+		auto serve = [filePath, mime, side, queued, privacy, validator = req->getHeader("If-None-Match"),
 		              send = std::move(callback)] {
 			HttpResponsePtr response;
 			try {
-				response = imageResponse(filePath, mime, preview, privacy, validator);
+				using namespace std::chrono;
+				const auto start = steady_clock::now();
+				response = imageResponse(filePath, mime, side, privacy, validator);
+				if (side) {
+					response->addHeader("X-Preview-Queue-Ms",
+						std::to_string(duration_cast<milliseconds>(start-queued).count()));
+					response->addHeader("X-Preview-Work-Ms",
+						std::to_string(duration_cast<milliseconds>(steady_clock::now()-start).count()));
+				}
 			} catch (const std::filesystem::filesystem_error&) {
 				response = jsonResponse(404, "Image not available", k404NotFound);
 			} catch (const std::exception&) {
@@ -340,11 +348,24 @@ namespace api {
 			}
 			send(response);
 		};
-		if (!preview) {
+		if (!side) {
 			serve();
 			return;
 		}
-		previews.runTaskInQueue(std::move(serve));
+		previewWorker().runTaskInQueue(std::move(serve));
+	}
+
+	void warmPreview(const std::filesystem::path& path, unsigned side) noexcept {
+		try {
+			// Foreground requests take precedence over speculative work.
+			if (previewWorker().getTaskCount() >= 2) return;
+			previewWorker().runTaskInQueue([path, side] {
+				try {
+					const auto tag = thumbnail::version(path);
+					if (!thumbnail::isPrivate(tag)) thumbnail::jpeg(path, tag, false, side);
+				} catch (...) {} // Replacement, expiry or cache failure is harmless.
+			});
+		} catch (...) {}
 	}
 	// - userName: 用户名
 	// - imageName: 带扩展名的图片名
@@ -407,15 +428,41 @@ namespace api {
 				return;
 			}
 
+			const bool privacy = req->getParameter("privacy") == "1";
+			std::string privateTag;
+			if (privacy) {
+				// Mark before publishing the file, including private video covers.
+				try { privateTag = thumbnail::version(temporary); } catch (...) {}
+				if (privateTag.empty() || !thumbnail::markPrivate(temporary)) {
+					std::error_code ignored;
+					std::filesystem::remove(temporary, ignored);
+					callback(jsonResponse(103, "Failed to protect private image", drogon::k500InternalServerError));
+					return;
+				}
+			}
 			std::error_code renameError;
 			std::filesystem::rename(temporary, destination, renameError);
 			if (renameError) {
+				if (privacy) thumbnail::forgetPrivate(privateTag);
 				std::error_code removeError;
 				std::filesystem::remove(temporary, removeError);
 				callback(jsonResponse(103, "Failed to finalize image", drogon::k500InternalServerError));
 				return;
 			}
-			schedulePrivacyUploadCleanup(req, destination);
+			if (privacy) {
+				drogon::app().getLoop()->runAfter(300, [destination, privateTag]() {
+					std::error_code ec;
+					if (std::filesystem::exists(destination, ec)) {
+						try {
+							if (thumbnail::version(destination) == privateTag)
+								std::filesystem::remove(destination, ec);
+						} catch (...) { return; }
+					}
+					if (!ec) thumbnail::forgetPrivate(privateTag);
+				});
+			} else {
+				warmPreview(destination, thumbnail::uploadSide(requestedName));
+			}
 
 			Json::Value json;
 			json["code"] = 100;

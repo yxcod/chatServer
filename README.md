@@ -75,3 +75,11 @@ avatars or game inputs are needed. These summaries are unsuitable for ranking.
 ## 全信管理中心
 
 [第一阶段启用指南](admin/README.md) 包含 MySQL 迁移、Windows 管理员配置、HTTPS 站点和验证步骤。未配置 BIGCHAT_ADMIN_CONFIG 时管理入口和统计任务默认关闭。
+
+## 图片预览部署
+
+普通图片和群相册接口在 `thumb=1` 时接受可选的 `side`。头像用 128，网格用 320，聊天用 448，空间封面用 960。缺省和未知尺寸沿用 448，未指定 `thumb=1` 时返回原件。图片较小或解码器不支持时可能回传原件。诊断可读取响应头 `X-Image-Preview`（尺寸或 `source`）、`X-Preview-Queue-Ms` 和 `X-Preview-Work-Ms`。
+
+Windows x64 Release 更新后沿用原工作目录，无数据库变更。服务账号需要能在工作目录下读写 `.bigchat-previews-v2`。该目录仅供进程内部使用，部署时应排除在静态文件发布范围之外。普通预览按需占用 16384 个固定槽位，每个最多 128 KiB，合计最多 2 GiB 文件内容，另有文件系统开销。槽位复用时校验完整资源标识、尺寸和原图版本。正常运行时无需清理。停服维护时可清除其中的 `.bcp` 缓存，保留隐私保护用的空 `.private` 标记文件。
+
+普通上传会尝试在空闲队列预生成常用尺寸，队列繁忙和历史图由访问时按需生成。隐私图片和隐私视频封面跳过预生成、内存及磁盘缩略图缓存。客户端仍须在上传和下载时携带 `privacy=1`。
