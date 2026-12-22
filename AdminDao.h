@@ -1,6 +1,7 @@
 #pragma once
 #include "AdminModel.h"
 #include <map>
+#include <functional>
 namespace consoleapp
 {
 struct AdminDao
@@ -11,6 +12,9 @@ struct AdminDao
     static Overview overview(Millis today, Millis now);
     static void event(const AdminEventModel &);
     static std::string change(const std::string &id, const std::string &version, AdminEventModel e);
+    static bool resetPassword(const std::string &id, const std::string &version, AdminEventModel event,
+                              const std::string &digest, const std::string &salt,
+                              const std::function<bool(const std::string &)> &reserveOffline);
     static void expire(Millis now);
     static void flush(const std::map<std::string, Millis> &activity, AdminOnlineModel sample);
     static void prune(Millis now);

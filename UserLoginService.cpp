@@ -104,7 +104,7 @@ Json::Value UserLoginService::login(const std::string& account, const std::strin
 		}
 		else
 		{
-			const std::uint64_t sessionVersion = loginDao.createSession(account);
+			const std::uint64_t sessionVersion = loginDao.createSession(account, info.sessionVersion);
 			if (sessionVersion == 0)
 			{
 				returnJson["code"] = 105;
@@ -154,7 +154,7 @@ Json::Value UserLoginService::changePassword(const std::string& account,
 		std::string newHashedPwd = encryptUtil->sha256Encrypt(newPassword, info.salt);
 
 		// 淇敼瀵嗙爜
-		if (loginDao.changePassword(account, newHashedPwd) > 0)
+		if (loginDao.changePassword(account, newHashedPwd, info.sessionVersion) > 0)
 		{
 			returnJson["code"] = 100;
 		}
@@ -186,7 +186,7 @@ Json::Value UserLoginService::resetPassword(
 
 	const std::string encryptedPassword =
 		encryptUtil->sha256Encrypt(newPassword, info.salt);
-	if (loginDao.changePassword(account, encryptedPassword) > 0)
+	if (loginDao.changePassword(account, encryptedPassword, info.sessionVersion) > 0)
 	{
 		returnJson["code"] = 100;
 	}

@@ -301,7 +301,7 @@ async function apply() {
     saving.value = false
     await refresh()
   } catch (e) {
-    if (e instanceof ApiError && e.status === 409) {
+    if (e instanceof ApiError && (e.status === 409 || e.status === 423)) {
       confirm.value = ''
       detail.value = undefined
       saving.value = false
@@ -663,10 +663,12 @@ onUnmounted(() => {
           </template>
         </article>
         <footer>
-          <template v-if="selected.state === 0"
-            ><button @click="start('kick')">强制下线</button
-            ><button class="danger" @click="start('ban')">封禁账号</button></template
-          >
+          <template v-if="selected.state === 0">
+            <small v-if="selected.online" class="reset-hint">在线用户需先强制下线，再重置密码</small>
+            <button :disabled="selected.online" @click="start('resetPassword')">重置密码</button>
+            <button @click="start('kick')">强制下线</button>
+            <button class="danger" @click="start('ban')">封禁账号</button>
+          </template>
           <button v-else-if="selected.state === 1" class="primary" @click="start('unban')">解除封禁</button
           ><span v-else>该账号不可操作</span>
         </footer>
@@ -693,7 +695,10 @@ onUnmounted(() => {
           <label
             >处理原因<textarea v-model="reason" maxlength="60" required placeholder="必填，将写入操作审计" />
           </label>
-          <p>
+          <p v-if="confirm === 'resetPassword'" class="alert">
+            确认将该账号的密码恢复为 <strong>123456</strong>？旧密码和登录凭证将失效。请核实用户身份，并提醒用户登录后立即改密。
+          </p>
+          <p v-else>
             {{
               confirm === 'unban'
                 ? '允许重新登录，旧会话保持失效。'

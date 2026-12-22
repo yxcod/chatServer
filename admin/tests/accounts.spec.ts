@@ -35,14 +35,18 @@ for (const width of [390, 1440]) {
           expect(q.minutes).toBe(0)
           user.state = 1
         } else user.state = 0
+        if (q.action === 'kick') user.online = false
+        expect(q).not.toHaveProperty('password')
         user.version = String(Number(user.version) + 1)
       }
       await r.fulfill({ json: json || {} })
     })
     await page.goto('/')
-    for (const action of ['封禁账号', '解除封禁', '强制下线']) {
+    for (const action of ['封禁账号', '解除封禁', '强制下线', '重置密码']) {
       await page.getByText('详情与管理').click()
+      if (action === '强制下线') await expect(page.getByText('重置密码', {exact:true})).toBeDisabled()
       await page.getByText(action, { exact: true }).click()
+      if (action === '重置密码') await expect(page.locator('.modal')).toContainText('123456')
       if (action === '封禁账号') {
         await page.locator('.modal select').selectOption({ label: '永久封禁' })
         await page.getByRole('checkbox').check()
@@ -51,7 +55,7 @@ for (const width of [390, 1440]) {
       await page.getByText('确认' + action, { exact: true }).click()
       await expect(page.getByText(action + '成功', { exact: false })).toBeVisible()
     }
-    expect(operations).toEqual(['ban', 'unban', 'kick'])
+    expect(operations).toEqual(['ban', 'unban', 'kick', 'resetPassword'])
     user.state = 2
     await page.getByText('刷新', { exact: true }).click()
     await expect(page.locator('tbody').getByText('已注销', { exact: true })).toBeVisible()

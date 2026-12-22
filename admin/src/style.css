@@ -638,6 +638,19 @@ dd {
 .event small {
   margin-bottom: 5px;
 }
+.drawer footer {
+  flex-wrap: wrap;
+}
+.reset-hint {
+  width: 100%;
+  text-align: right;
+}
+@media (max-width: 420px) {
+  .drawer footer button {
+    flex: 1;
+    padding-inline: 5px;
+  }
+}
 .drawer footer,
 .modal footer {
   justify-content: flex-end;

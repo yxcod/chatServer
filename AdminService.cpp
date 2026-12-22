@@ -3,6 +3,7 @@
 #endif
 #include "AdminService.h"
 #include "AdminAuth.h"
+#include "EncryptUtil.h"
 #include "AdminDao.h"
 #include "ChatManageController.h"
 #include "Logger.h"
@@ -256,6 +257,24 @@ void handle(const Value &q, const std::string &cookie, const Callback &cb)
         const auto scope = field(q, "scope");
         require(scope == "audit" || scope == "login" || scope == "penalty");
         out = eventsJson(AdminDao::events(scope, query, offset));
+    }
+    else if (action == "resetPassword")
+    {
+        const auto version = field(q, "version"), reason = field(q, "reason");
+        require(!id.empty() && !version.empty() && reason.size() <= 240 &&
+                reason.find_first_not_of(" \n\r\t") != std::string::npos);
+        OpenSslEncryptUtil encrypt;
+        const auto salt = encrypt.generateSalt();
+        const auto digest = encrypt.sha256Encrypt("123456", salt);
+        // Keep new WebSocket authentication out until commit or rollback.
+        std::unique_lock<std::shared_mutex> gate;
+        if (!AdminDao::resetPassword(id, version, {"", action, owner, "", reason, now}, digest, salt,
+                [&](const std::string &account) {
+                    gate = ChatWSServer::tryLockOffline(account);
+                    if (!gate) throw 423;
+                    return true;
+                }))
+            throw 409;
     }
     else if (action == "ban" || action == "unban" || action == "kick")
     {

@@ -85,3 +85,11 @@ SELECT login_id,expires_ms FROM admin_ban WHERE expires_ms>0 ORDER BY expires_ms
 - 仓库根目录执行 sh tests/admin_auth.sh 和 sh tests/windows_minmax.sh。前者需要 OpenSSL 开发文件。
 - sh tests/admin_dao.sh 仅用于隔离的本地 MySQL 8 测试实例，需将 mysql 放入 PATH，设置 TEST_MYSQL_SOCKET 和 JDBC_PREFIX（含 include、lib64 或 lib 的 Connector/C++ 安装目录），配置动态库搜索路径。测试使用本地测试 root 创建并清理独立临时库，不读取生产连接配置。
 - admin 目录执行 npm test，需本地 Google Chrome。测试使用模拟接口，覆盖桌面和窄屏的封禁、解封、强制下线及注销账号保护。
+
+## 管理员重置用户密码
+
+在用户详情中，正常且离线的账号可选择「重置密码」。在线时先执行「强制下线」，再重新打开该用户详情。确认账号归属并填写原因，提交后旧会话失效。重置记录可在「操作审计」按全信账号查询。操作原因中不要填写密码或验证码。
+
+该操作使用统一默认密码，当前没有首次登录强制改密。请在用户本人准备好立即登录和修改密码时执行。旧版 App 自助找回密码流程仍独立运行，不受此后台离线检查约束。
+
+更新需同时部署新版 ChatServer.exe 与重新构建的 dist，无新增数据库表或字段。

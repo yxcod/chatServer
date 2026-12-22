@@ -25,11 +25,11 @@ public:
 
     bool isAccountActive(const std::string& account) const;
 
-    std::uint64_t createSession(const std::string& account) const;
+    std::uint64_t createSession(const std::string& account, std::uint64_t expectedVersion) const;
 
     bool isSessionActive(const std::string& account,
         std::uint64_t sessionVersion, std::string* canonical = nullptr) const;
 
     int changePassword(const std::string& account,
-        const std::string& newPassword);
+        const std::string& newPassword, std::uint64_t expectedVersion);
 };

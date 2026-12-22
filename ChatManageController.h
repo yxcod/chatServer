@@ -4,6 +4,7 @@
 #include <drogon/WebSocketController.h>
 #include <unordered_map>
 #include <mutex>
+#include <shared_mutex>
 #include <vector>
 #include <json/json.h>
 #include "ChatService.h"
@@ -29,6 +30,7 @@ public:
     static ChatWSServer* GetInstance();
 
     static std::vector<std::string> onlineAccounts();
+    static std::unique_lock<std::shared_mutex> tryLockOffline(const std::string& account);
     static void revokeAccount(const std::string& account);
     // 按用户关闭 WebSocket 连接
     static void closeConnectionByUser(const std::string& userName, bool invalidate = false);

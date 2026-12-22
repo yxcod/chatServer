@@ -204,6 +204,28 @@ std::string AdminDao::change(const std::string &id, const std::string &version, 
     return e.account;
 }
 
+bool AdminDao::resetPassword(const std::string &id, const std::string &version, AdminEventModel e,
+                             const std::string &digest, const std::string &salt,
+                             const std::function<bool(const std::string &)> &reserveOffline)
+{
+    auto db = DatabaseConnectionPool::instance().acquire();
+    db->setAutoCommit(false);
+    e.kind = "resetPassword";
+    e.account.clear();
+    read(*db, "SELECT userAccount FROM login WHERE id=CAST(? AS UNSIGNED) AND isBan=0"
+              " AND CAST(sessionVersion AS CHAR)=? FOR UPDATE",
+         {id, version}, [&](Row &r) { e.account = r.getString(1); });
+    if (e.account.empty() || !reserveOffline(e.account))
+        return false;
+    if (write(*db, "UPDATE login SET password=?,salt=?,sessionVersion=sessionVersion+1"
+                   " WHERE id=CAST(? AS UNSIGNED) AND isBan=0",
+              {digest, salt, id}) != 1)
+        return false;
+    appendEvent(*db, e);
+    db->commit();
+    return true;
+}
+
 void AdminDao::expire(Millis now)
 {
     Args ids;

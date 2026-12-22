@@ -77,7 +77,7 @@ LoginInfo LoginDao::loginAccount(const std::string& account)
     return info;
 }
 
-std::uint64_t LoginDao::createSession(const std::string& account) const
+std::uint64_t LoginDao::createSession(const std::string& account, std::uint64_t expectedVersion) const
 {
     if (account.empty()) return 0;
     auto con = Logger::GetInstance().createConnection();
@@ -89,8 +89,9 @@ std::uint64_t LoginDao::createSession(const std::string& account) const
             con->prepareStatement(
                 "UPDATE login SET sessionVersion = "
                 "LAST_INSERT_ID(sessionVersion + 1) "
-                "WHERE userAccount = ? AND isBan = 0"));
+                "WHERE userAccount = ? AND isBan = 0 AND sessionVersion = ?"));
         update->setString(1, account);
+        update->setUInt64(2, expectedVersion);
         if (update->executeUpdate() != 1) return 0;
 
         std::unique_ptr<sql::Statement> statement(con->createStatement());
@@ -154,18 +155,19 @@ bool LoginDao::isAccountActive(const std::string& account) const
     }
 }
 
-int LoginDao::changePassword(const std::string& account, const std::string& newPassword)
+int LoginDao::changePassword(const std::string& account, const std::string& newPassword, std::uint64_t expectedVersion)
 {
     auto con = Logger::GetInstance().createConnection();
 
     try
     {
         std::string updateSql =
-            "UPDATE login SET password = ? WHERE userAccount = ?";
+            "UPDATE login SET password = ? WHERE userAccount = ? AND isBan = 0 AND sessionVersion = ?";
         std::unique_ptr<sql::PreparedStatement> pstmt(
             con->prepareStatement(updateSql));
         pstmt->setString(1, newPassword);
         pstmt->setString(2, account);
+        pstmt->setUInt64(3, expectedVersion);
         return pstmt->executeUpdate();
     }
     catch (...)

@@ -518,6 +518,20 @@ std::vector<std::string> ChatWSServer::onlineAccounts()
     return result;
 }
 
+std::unique_lock<std::shared_mutex> ChatWSServer::tryLockOffline(const std::string& account)
+{
+    // The caller holds a login row lock. Never wait for a handshake that may need it.
+    std::unique_lock<std::shared_mutex> gate(handshakeGate, std::try_to_lock);
+    if (!gate) throw 503;
+    std::lock_guard<std::mutex> lock(connMutex);
+    for (const auto& item : onlineUsers) {
+        if (!item.second || !item.second->connected()) continue;
+        const auto id = item.second->getContext<Identity>();
+        if (id && id->canonical == account) return {};
+    }
+    return gate;
+}
+
 void ChatWSServer::revokeAccount(const std::string& account)
 {
     // Wait for handshakes which passed DB validation before the version bump.
