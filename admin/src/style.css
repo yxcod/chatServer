@@ -420,6 +420,16 @@ td {
   color: #415268;
   font-variant-numeric: tabular-nums;
 }
+.login-place {
+  min-width: 145px;
+  max-width: 220px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.login-place small,
+dd small {
+  margin-top: 4px;
+}
 tbody tr:has(.who) {
   cursor: pointer;
 }
@@ -917,7 +927,29 @@ dd {
   table:has(.who) td:nth-child(3) {
     text-align: right;
   }
+  table:has(.who) .login-place {
+    grid-column: 1 / -1;
+    grid-row: 3;
+    max-width: none;
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    align-items: baseline;
+    font-size: 12px;
+  }
+  .last-active::before {
+    content: "最近活跃 ";
+    color: var(--muted);
+  }
+  .login-place small {
+    margin-top: 0;
+  }
+  .login-place span::before {
+    content: "最近登录地（IP）";
+    color: var(--muted);
+  }
   table:has(.who) td:nth-child(5) {
+    white-space: normal;
     font-size: 12px;
   }
   .who strong,

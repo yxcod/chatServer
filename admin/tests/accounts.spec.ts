@@ -108,3 +108,44 @@ for (const width of [390, 1440]) {
     await expect(page.getByText('暂无有效的安全码申请')).toBeVisible()
   })
 }
+
+for (const width of [390, 1440]) {
+  test('登录地区与资料分开显示 ' + width, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    const place = '中国 / 江苏省 / 南京市'
+    const at = Date.UTC(2026, 11, 23, 1, 15)
+    const user = {
+      id: '1', uid: '10001', account: 'fixture', nick: '测试用户', state: 0,
+      region: '资料中的地区', lastLogin: at, lastLoginRegion: place,
+    }
+    const login = { kind: 'login', actor: 'app', account: user.account, at, code: 100 }
+    const logins = { rows: [
+      { ...login, id: '3', at: at + 100, code: 101 },
+      { ...login, id: '2', loginRegion: place },
+      { ...login, id: '1', at: at - 100 },
+    ], total: 3 }
+    const list = { rows: [user], total: 1 }
+    await page.route('**/api/admin/v1', async (r) => {
+      const q = r.request().postDataJSON()
+      const json = ({
+        me: { name: 'test' },
+        users: list,
+        detail: { ...list, history: { rows: [], total: 0 }, logins },
+        events: logins,
+      } as Record<string, unknown>)[q.action]
+      await r.fulfill({ json: json || {} })
+    })
+    await page.goto('/')
+    await expect(page.locator('.login-place')).toContainText(place)
+    await expect(page.locator('.login-place')).toContainText('2026-12-23 09:15')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+    await page.getByText('详情与管理').click()
+    await expect(page.locator('dd').filter({ hasText: place })).toBeVisible()
+    await expect(page.getByText(user.region)).toBeVisible()
+    await page.getByText('登录记录', { exact: true }).click()
+    await expect(page.locator('.event').filter({ hasText: place })).toHaveCount(1)
+    await page.getByText('查看全部记录').click()
+    await expect(page.locator('tbody tr td:last-child')).toHaveText(['—', place, '未记录'])
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+  })
+}

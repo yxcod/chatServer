@@ -8,6 +8,7 @@
 #include "UserLoginService.h"
 #include "GroupMemberDao.h"
 #include "AdminAuth.h"
+#include "LoginRegion.h"
 #include "SafetyMode.h"
 #include "PasswordRecovery.h"
 #include "EncryptUtil.h"
@@ -76,6 +77,7 @@ void require(bool ok)
 AdminSafetyModel safety;
 SafetyChallenge challenge;
 std::string keyPath;
+LoginRegion regions;
 std::mutex statusMutex;
 Value publicStatus;
 bool cleanupError = false;
@@ -201,6 +203,7 @@ Value accountJson(const Account &a, const std::vector<std::string> &names)
     v["created"] = Json::UInt64(a.created);
     v["last"] = Json::UInt64(a.last);
     v["lastLogin"] = Json::UInt64(a.lastLogin);
+    v["lastLoginRegion"] = a.lastLoginRegion;
     v["expires"] = Json::UInt64(a.ban.expires);
     v["reason"] = a.ban.reason;
     v["friends"] = a.friends;
@@ -220,6 +223,7 @@ Value eventsJson(const Page<AdminEventModel> &page)
         row["actor"] = e.actor;
         row["account"] = e.account;
         row["reason"] = e.reason;
+        if (e.kind == "login" && e.result == 100) row["loginRegion"] = e.loginRegion;
         row["code"] = e.result;
         row["at"] = Json::UInt64(e.at);
         row["expires"] = Json::UInt64(e.expires);
@@ -504,7 +508,8 @@ void activity(const std::string &account)
     if (pending.size() < 50000)
         pending[account] = nowMs();
 }
-void recordLogin(const std::string &account, int code)
+void recordLogin(const std::string &account, int code, const std::string &peer,
+                 const std::string &forwarded)
 {
     if (!worker || account.empty() || account.size() > 200)
         return;
@@ -516,11 +521,12 @@ void recordLogin(const std::string &account, int code)
         LOG_WARN << "Admin event queue full";
         return;
     }
-    worker->queueInLoop([account, code, at = nowMs()] {
+    const auto address = code == 100 ? loginAddress(peer, forwarded) : std::string{};
+    worker->queueInLoop([account, code, address, at = nowMs()] {
         --queued;
         try
         {
-            AdminDao::event({"", "login", "app", account, "", at, 0, code});
+            AdminDao::event({"", "login", "app", account, "", at, 0, code, 0, regions.lookup(address)});
         }
         catch (...)
         {
@@ -663,6 +669,8 @@ void install()
         field(config, "key").size() != 32 || field(config, "salt").size() != 32 ||
         field(config, "hash").size() != 64)
         throw std::runtime_error("Incomplete admin configuration");
+    if (!regions.open(std::filesystem::path(path).parent_path()))
+        LOG_WARN << "Login regions: missing or invalid ip2region_v4.xdb or ip2region_v6.xdb";
     static trantor::EventLoopThread executor("admin");
     executor.run();
     worker = executor.getLoop();

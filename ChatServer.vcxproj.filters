@@ -55,6 +55,9 @@
     <ClInclude Include="AdminAuth.h">
       <Filter>源文件</Filter>
     </ClInclude>
+    <ClInclude Include="LoginRegion.h">
+      <Filter>源文件</Filter>
+    </ClInclude>
     <ClInclude Include="AdminDao.h">
       <Filter>源文件</Filter>
     </ClInclude>

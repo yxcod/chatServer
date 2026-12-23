@@ -37,6 +37,7 @@ import {
   type Pending,
   type Recovery,
   type Account,
+  loginRegion,
   type EventRow,
   type Page,
   type Detail,
@@ -46,11 +47,11 @@ import Chart from './Chart.vue'
 const subtitles: Record<string, string> = {
   safety: '全站登录控制与聊天记录清理',
   recovery: '仅显示有效申请 · 请先核实账号归属，再向用户提供安全码',
-  users: '查询账号资料，管理登录会话与封禁状态',
+  users: '登录地由公网 IP 估算，可能受运营商或代理影响',
   overview: '用户增长与在线情况 · 北京时间',
   penalty: '查看封禁、解封和强制下线记录',
   audit: '查看管理员登录、资料访问及操作记录',
-  login: '查看客户端账号登录结果',
+  login: '近 90 天的客户端登录记录，登录地按成功登录时的公网 IP 估算',
   monitor: '每 5 秒更新 · 仅在本页可见时采样',
 }
 const nav = [
@@ -638,6 +639,7 @@ onUnmounted(() => {
                   <th>账号状态</th>
                   <th>注册时间</th>
                   <th>最近活跃</th>
+                  <th>最近登录地（IP）</th>
                   <th>操作</th>
                 </tr>
               </thead>
@@ -659,7 +661,11 @@ onUnmounted(() => {
                   <td>{{ date(a.created).slice(0, 16) }}</td>
                   <td>
                     <span class="dot" v-if="a.online">在线</span
-                    ><template v-else>{{ date(a.last).slice(0, 16) }}</template>
+                    ><span v-else class="last-active">{{ date(a.last).slice(0, 16) }}</span>
+                  </td>
+                  <td class="login-place">
+                    <span>{{ a.lastLogin ? a.lastLoginRegion || '未记录' : '暂无登录记录' }}</span>
+                    <small v-if="a.lastLogin">{{ date(a.lastLogin).slice(0, 16) }}</small>
                   </td>
                   <td>
                     <button class="link" @click.stop="openUser(a)">详情与管理<ChevronRight /></button>
@@ -674,7 +680,7 @@ onUnmounted(() => {
                   <th>全信账号</th>
                   <th>事件</th>
                   <th>操作方</th>
-                  <th>处理原因 / 截止时间</th>
+                  <th>{{ current === 'login' ? '登录地（IP）' : '处理原因 / 截止时间' }}</th>
                 </tr>
               </thead>
               <tbody>
@@ -689,7 +695,8 @@ onUnmounted(() => {
                     {{ result(e) }}
                   </td>
                   <td>{{ e.actor }}</td>
-                  <td class="wrap">
+                  <td v-if="e.kind === 'login'" class="wrap">{{ loginRegion(e) }}</td>
+                  <td v-else class="wrap">
                     {{ e.reason || '—'
                     }}<small v-if="e.kind === 'ban'">{{ e.expires ? date(e.expires) : '永久' }}</small>
                   </td>
@@ -758,7 +765,7 @@ onUnmounted(() => {
           <dl v-if="tab === 'profile'">
             <dt>用户 ID</dt>
             <dd>{{ selected.uid || '—' }}</dd>
-            <dt>地区</dt>
+            <dt>资料地区</dt>
             <dd>{{ selected.region || '—' }}</dd>
             <dt>个性签名</dt>
             <dd>{{ selected.signature || '—' }}</dd>
@@ -766,6 +773,11 @@ onUnmounted(() => {
             <dd>{{ date(selected.created) }}</dd>
             <dt>最近登录</dt>
             <dd>{{ date(selected.lastLogin) }}</dd>
+            <dt>登录地（IP）</dt>
+            <dd>
+              {{ selected.lastLogin ? selected.lastLoginRegion || '未记录' : '暂无登录记录' }}
+              <small>按登录时的网络出口估算，可能与实际所在地不同</small>
+            </dd>
             <dt>最近活跃</dt>
             <dd>{{ date(selected.last) }}</dd>
             <dt>好友数量</dt>
@@ -780,8 +792,10 @@ onUnmounted(() => {
               class="event"
             >
               <small>{{ date(e.at) }} · {{ e.actor }}</small
-              ><strong>{{ result(e) }}</strong> {{ e.reason
-              }}<small v-if="e.kind === 'ban'">{{ e.expires ? '至 ' + date(e.expires) : '永久' }}</small>
+              ><strong>{{ result(e) }}</strong>
+              <span v-if="e.kind === 'login' && e.code === 100">登录地（IP）{{ loginRegion(e) }}</span>
+              <span v-else>{{ e.reason }}</span>
+              <small v-if="e.kind === 'ban'">{{ e.expires ? '至 ' + date(e.expires) : '永久' }}</small>
             </div>
             <p v-if="!(tab === 'history' ? detail.history : detail.logins).total">暂无记录</p>
             <button class="link" @click="go(tab === 'history' ? 'penalty' : 'login', -1, selected.account)">

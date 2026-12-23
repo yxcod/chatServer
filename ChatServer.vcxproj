@@ -323,6 +323,7 @@
     <ClInclude Include="PasswordRecovery.h" />
     <ClInclude Include="SafetyMode.h" />
     <ClInclude Include="AdminAuth.h" />
+    <ClInclude Include="LoginRegion.h" />
     <ClInclude Include="AdminDao.h" />
     <ClInclude Include="AdminService.h" />
     <ClInclude Include="LoginDao.h" />

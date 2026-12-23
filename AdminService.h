@@ -5,6 +5,7 @@ namespace consoleapp
 {
 void install();
 Json::Value safetyStatus();
-void recordLogin(const std::string &account, int code);
+void recordLogin(const std::string &account, int code, const std::string &peer,
+                 const std::string &forwarded);
 void activity(const std::string &account);
 } // namespace consoleapp

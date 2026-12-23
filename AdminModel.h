@@ -28,6 +28,7 @@ struct AdminEventModel
     Millis at = 0, expires = 0;
     int result = 0;
     Millis otpStep = 0;
+    std::string loginRegion;
 };
 struct AdminActivityModel
 {
@@ -46,6 +47,7 @@ struct Account
     int state = 0, friends = 0, groups = 0;
     Millis created = 0, last = 0, lastLogin = 0;
     AdminBanModel ban;
+    std::string lastLoginRegion;
 };
 struct Overview
 {

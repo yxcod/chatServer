@@ -10,6 +10,7 @@ export type Account = {
   created: number
   last: number
   lastLogin: number
+  lastLoginRegion?: string
   friends: number
   groups: number
   version: string
@@ -25,6 +26,7 @@ export type EventRow = {
   reason: string
   expires: number
   code: number
+  loginRegion?: string
 }
 export type Page<T> = { rows: T[]; total: number }
 export type Detail = Page<Account> & { history: Page<EventRow>; logins: Page<EventRow> }
@@ -128,3 +130,6 @@ export const result = (row: EventRow) =>
         } as Record<number, string>
       )[row.code] || '登录失败'
     : labels[row.kind]
+
+export const loginRegion = (row: EventRow) =>
+  row.code === 100 ? row.loginRegion || '未记录' : '—'

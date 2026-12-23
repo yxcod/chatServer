@@ -122,3 +122,20 @@ SELECT phase, generation FROM admin_safety WHERE singleton=1;
 - 服务端暂停 App 访问并等待在途操作结束。全站锁定、所有用户会话失效和操作审计同时提交。清理期间 phase=2，每次最多删除 1000 行，异常保持锁定并可在管理页继续清理，重启自动续跑。服务器清理完成后 phase=1。管理员再次输入密码主动关闭后 phase=0。个人封禁、注销状态和其他业务数据不变。
 - 清理范围包括私聊、群聊、消息引用、会话摘要、已读未读状态和聊天语音转写，以及新版 App 的聊天快照、消息缓存、隐藏记录和局域网快传记录索引。保留非聊天数据和独立媒体、附件、另存文件。此操作不涉及系统相册、备份或已送达的系统通知。操作审计记录开启、服务器清理完成和关闭。
 - 服务端完成仅代表服务器记录已清理。旧版 App 和断网设备无法实时清理。历史批次在关闭后仍然保留，新版 App 在启动、恢复联网、收到下线通知或登录时校验签名并补清。请勿删除状态行、手动回写旧批次或回退到不支持安全模式的服务端。
+
+## 最近登录地
+
+用户列表和详情展示近 90 天日志中最近一次成功登录的时间和 IP 归属地。登录记录和登录日志按次展示。资料地区由用户自行填写，和登录地相互独立。只在 App 调用 `/api/user/login` 并成功建立会话时查询，失败、保持登录、后台重连不会更新。运营商出口、代理和数据时效都可能造成偏差，不能据此确定用户实际位置。
+
+1. 使用已验证的 [ip2region 离线库](https://github.com/lionsoul2014/ip2region/tree/560b446aa645656f6838bcf022ab84213cc43cc4/data)，保留[许可证](https://github.com/lionsoul2014/ip2region/blob/560b446aa645656f6838bcf022ab84213cc43cc4/LICENSE.md)。下载原始二进制文件 [ip2region_v4.xdb](https://raw.githubusercontent.com/lionsoul2014/ip2region/560b446aa645656f6838bcf022ab84213cc43cc4/data/ip2region_v4.xdb) 和 [ip2region_v6.xdb](https://raw.githubusercontent.com/lionsoul2014/ip2region/560b446aa645656f6838bcf022ab84213cc43cc4/data/ip2region_v6.xdb)。当前支持 XDB v3、4 字节指针及国家、省、市、运营商、国家代码五段格式。
+2. 将两个 xdb 文件放在 `BIGCHAT_ADMIN_CONFIG` 所指配置文件的同一目录（如 `D:\BigChatSecrets`），允许服务账号读取。不要放到 dist 或覆盖管理员配置。更新 ChatServer 和网页，重启服务。无需执行 SQL 或更新 App。更新地区库也需要重启，旧记录不会回填。
+3. 现有单层同机 Caddy 反代无需修改。只接受回环连接上由本机代理设置的单个 X-Forwarded-For 地址，直接连接按对端 IP 查询。多层代理或 CDN 需要另行核对信任边界，否则可能无结果或显示代理所在地。用测试账号从外网正常登录后，在管理页核对时间和地区。
+4. 缺库或格式不匹配时启动日志会有 Login regions 警告，另一地址族仍可用。历史记录、内网或无法查询时显示“未记录”，不沿用更早的地区。管理线程离线查询，不发起外部请求。登录事件将地区文字保存在原本空置的 `admin_event.reason`，仅适用于 `kind='login'` 且 `result_code=100` 的记录。保留期和登录日志一致，不写原始 IP、运营商或 GPS。管理员操作事件的原因字段保持原用途。
+5. 在仓库根目录运行 `sh tests/login_region.sh` 验证合成样本，追加离线库目录参数可同时验证两份真实数据。上线前同步核对隐私说明中的用途、保留期限和访问权限。
+
+本次验证的文件可在 Windows 用 `Get-FileHash -Algorithm SHA256 D:\BigChatSecrets\*.xdb` 核对。
+
+| 文件 | SHA-256 |
+| --- | --- |
+| ip2region_v4.xdb | `6521281ff8f6a9c03559cf8b140fc7d7e884e1d56fb439cc3e32dc533c8aea4e` |
+| ip2region_v6.xdb | `ff19d609aed160428dc1070af2a9bcd1ddefbb2e74704086f6da701e4ef586f4` |

@@ -38,10 +38,13 @@ int countRows(Db &db, const std::string &from, const Args &args)
 }
 void appendEvent(Db &db, const AdminEventModel &e)
 {
+    // Login events have a result code but no operator reason. Use their existing
+    // text slot for the coarse region only, preserving the schema and retention.
+    const auto &detail = e.kind == "login" ? e.loginRegion : e.reason;
     write(db,
           "INSERT INTO admin_event(at_ms,kind,actor,account,reason,expires_ms,result_code,otp_step)"
           " VALUES(?,?,?,?,?,?,?,NULLIF(?, '0'))",
-          {std::to_string(e.at), e.kind, e.actor, e.account, e.reason, std::to_string(e.expires),
+          {std::to_string(e.at), e.kind, e.actor, e.account, detail, std::to_string(e.expires),
            std::to_string(e.result), std::to_string(e.otpStep)});
 }
 const std::string joinProfile = " FROM login l LEFT JOIN userinfo u ON u.userName=l.userAccount ";
@@ -149,10 +152,11 @@ Page<Account> AdminDao::users(const std::string &query, int state, int offset, c
          "COALESCE(u.createTime,0),CAST(l.sessionVersion AS CHAR),COALESCE(b.expires_ms,0),"
          "COALESCE(b.reason,''),COALESCE((SELECT MAX(a.last_ms) FROM admin_activity a WHERE "
          "a.login_id=l.id),0),"
-         "COALESCE((SELECT e.at_ms FROM admin_event e WHERE e.account=CONVERT(l.userAccount USING utf8mb4) "
-         "COLLATE utf8mb4_0900_ai_ci AND e.kind='login'"
-         " AND e.result_code=100 ORDER BY e.id DESC LIMIT 1),0)" +
-             joinProfile + " LEFT JOIN admin_ban b ON b.login_id=l.id" + filter +
+         "COALESCE(ok.at_ms,0),COALESCE(ok.reason,'')" +
+             joinProfile + " LEFT JOIN admin_ban b ON b.login_id=l.id"
+             " LEFT JOIN admin_event ok ON ok.id=(SELECT e.id FROM admin_event e WHERE "
+             "e.account=CONVERT(l.userAccount USING utf8mb4) COLLATE utf8mb4_0900_ai_ci "
+             "AND e.kind='login' AND e.result_code=100 ORDER BY e.at_ms DESC,e.id DESC LIMIT 1)" + filter +
              " ORDER BY l.id DESC LIMIT 20 OFFSET " + std::to_string(offset),
          args, [&](Row &r) {
              Account a;
@@ -168,6 +172,7 @@ Page<Account> AdminDao::users(const std::string &query, int state, int offset, c
              a.ban = {a.id, r.getUInt64(10), r.getString(11)};
              a.last = r.getUInt64(12);
              a.lastLogin = r.getUInt64(13);
+             a.lastLoginRegion = r.getString(14);
              out.rows.push_back(a);
          });
     if (!id.empty() && !out.rows.empty())
@@ -213,7 +218,10 @@ Page<AdminEventModel> AdminDao::events(const std::string &scope, const std::stri
              e.kind = r.getString(2);
              e.actor = r.getString(3);
              e.account = r.getString(4);
-             e.reason = r.getString(5);
+             if (e.kind == "login")
+                 e.loginRegion = r.getString(5);
+             else
+                 e.reason = r.getString(5);
              e.at = r.getUInt64(6);
              e.expires = r.getUInt64(7);
              e.result = r.getInt(8);

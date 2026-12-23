@@ -76,7 +76,8 @@ public:
 		std::string password = (*json)["password"].asString();
 		UserLoginService login;
 		auto result = login.login(userAccount, password);
-		consoleapp::recordLogin(userAccount, result["code"].asInt());
+		consoleapp::recordLogin(userAccount, result["code"].asInt(), req->peerAddr().toIp(),
+                                req->getHeader("x-forwarded-for"));
         result["safety"] = consoleapp::safetyStatus();
 		callback(HttpResponse::newHttpJsonResponse(result));
 	}
