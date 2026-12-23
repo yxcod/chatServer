@@ -47,7 +47,7 @@ import Chart from './Chart.vue'
 const subtitles: Record<string, string> = {
   safety: '全站登录控制与聊天记录清理',
   recovery: '仅显示有效申请 · 请先核实账号归属，再向用户提供安全码',
-  users: '登录地由公网 IP 估算，可能受运营商或代理影响',
+  users: '查询账号资料，管理登录会话与封禁状态',
   overview: '用户增长与在线情况 · 北京时间',
   penalty: '查看封禁、解封和强制下线记录',
   audit: '查看管理员登录、资料访问及操作记录',
