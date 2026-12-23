@@ -52,6 +52,37 @@ JPushConfig loadConfig()
     return cached;
 }
 
+// Android must launch the activity directly; a receiver cannot reliably
+// bring the app to the foreground. Never interpolate message text or names.
+void setChatIntent(Json::Value& android, const Json::Value& extras,
+                   const std::vector<std::string>& recipients)
+{
+    if (!extras.isObject()) return;
+    const auto& type = extras["eventType"];
+    if (type != "privateMessage" && type != "groupMessage") return;
+    const bool group = type == "groupMessage";
+    const auto& id = extras[group ? "groupId" : "senderId"];
+    if (!id.isString() && !id.isIntegral()) return;
+    const std::string value = id.asString();
+    if (value.empty() || value.size() > 128 ||
+        value.find_first_not_of(group ? "0123456789" :
+            "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-.") != std::string::npos) return;
+
+    std::string url = "intent:#Intent;action=com.yxcod.bigchat.OPEN_CHAT;"
+        "component=com.yxcod.bigchat/com.example.flutter_base.MainActivity;";
+    if (!group)
+    {
+        if (recipients.size() != 1 || recipients.front().empty() ||
+            recipients.front().size() > 128 ||
+            recipients.front().find_first_not_of(
+                "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-.") != std::string::npos) return;
+        url += "S.bcOwner=" + recipients.front() + ";";
+    }
+    url += group ? "S.bcGroup=" : "S.bcPeer=";
+    url += value + ";end";
+    android["intent"]["url"] = url;
+}
+
 std::string compactJson(const Json::Value& value)
 {
     Json::StreamWriterBuilder writer;
@@ -110,6 +141,7 @@ void JPushService::pushToUsers(const std::vector<std::string>& userNames,
     android["alert_type"] = (soundEnabled ? 1 : 0) +
         (vibrationEnabled ? 2 : 0);
     if (extras.isObject()) android["extras"] = extras;
+    setChatIntent(android, extras, userNames);
     payload["options"]["apns_production"] = false;
 
     auto request = drogon::HttpRequest::newHttpJsonRequest(payload);
