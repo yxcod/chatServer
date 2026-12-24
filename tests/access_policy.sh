@@ -78,6 +78,10 @@ int main() {
         body["userName"]="member";
         assert(allowRequest(req,"member") && !allowRequest(req,"other") && !allowRequest(req,""));
     }
+    for (string path : {"/api/moment/comment/delete", "/api/space/message/delete"}) {
+        req->route=path;
+        assert(!anonymous(path) && !allowRequest(req,"") && allowRequest(req,"member"));
+    }
     req->route="/api/system/notices";
     assert(!anonymous(req->route) && !allowRequest(req,"") && allowRequest(req,"member"));
     req->route="/api/report/submit";

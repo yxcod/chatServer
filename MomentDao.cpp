@@ -9,6 +9,7 @@
 
 #include "DatabaseConnectionPool.h"
 #include "MomentLikeModel.h"
+#include "MomentNotificationDao.h"
 
 namespace
 {
@@ -251,7 +252,8 @@ MomentModel MomentDao::toggleLike(std::uint64_t momentId,
 MomentModel MomentDao::addComment(std::uint64_t momentId,
                                   const std::string& userName,
                                   const std::string& content,
-                                  std::uint64_t now) const
+                                  std::uint64_t now,
+                                  MomentNotificationModel& notification) const
 {
     auto pooled = DatabaseConnectionPool::instance().acquire();
     sql::Connection* connection = pooled.operator->();
@@ -259,7 +261,7 @@ MomentModel MomentDao::addComment(std::uint64_t momentId,
 
     try
     {
-        lockVisibleMoment(connection, momentId, userName);
+        const auto author = lockVisibleMoment(connection, momentId, userName);
 
         MomentCommentModel comment;
         comment.setMomentId(momentId);
@@ -280,6 +282,12 @@ MomentModel MomentDao::addComment(std::uint64_t momentId,
         commentStatement->setUInt64(5, comment.getUpdatedAt());
         commentStatement->executeUpdate();
 
+        // Commit the inbox row with its comment, so a concurrent removal
+        // cannot be followed by a late insert containing the deleted text.
+        if (author != userName)
+            notification = MomentNotificationDao().createOn(
+                connection, author, userName, momentId, 2, content, now);
+
         std::unique_ptr<sql::PreparedStatement> countStatement(
             connection->prepareStatement(
                 "UPDATE moment SET commentCount = commentCount + 1, updatedAt = ? WHERE momentId = ?"));
@@ -294,6 +302,90 @@ MomentModel MomentDao::addComment(std::uint64_t momentId,
     catch (...)
     {
         rollbackQuietly(connection);
+        throw;
+    }
+}
+
+bool MomentDao::deleteComment(std::uint64_t momentId, std::uint64_t commentId,
+                              const std::string& actor, std::uint64_t now,
+                              MomentNotificationModel& removed) const
+{
+    auto pooled = DatabaseConnectionPool::instance().acquire();
+    auto* db = pooled.operator->();
+    removed = MomentNotificationModel{};
+    db->setAutoCommit(false);
+    try
+    {
+        // Same lock order as posting a comment and removing a whole moment.
+        std::unique_ptr<sql::PreparedStatement> parent(db->prepareStatement(
+            "SELECT authorUserName FROM moment WHERE momentId=? AND status=0 FOR UPDATE"));
+        parent->setUInt64(1, momentId);
+        std::unique_ptr<sql::ResultSet> post(parent->executeQuery());
+        if (!post->next()) { rollbackQuietly(db); return false; }
+        const auto owner = post->getString(1).asStdString();
+
+        std::unique_ptr<sql::PreparedStatement> target(db->prepareStatement(
+            "SELECT userName,createdAt,content,status FROM momentComment "
+            "WHERE momentId=? AND commentId=? FOR UPDATE"));
+        target->setUInt64(1, momentId);
+        target->setUInt64(2, commentId);
+        std::unique_ptr<sql::ResultSet> row(target->executeQuery());
+        if (!row->next()) { rollbackQuietly(db); return false; }
+        const auto writer = row->getString(1).asStdString();
+        if (actor.empty() || (actor != writer && actor != owner)) {
+            rollbackQuietly(db);
+            return false;
+        }
+        if (row->getUInt(4) != 0) {
+            rollbackQuietly(db);
+            return true; // Authorized retry. No count change or duplicate event.
+        }
+        removed.setRecipientUserName(owner);
+        removed.setActorUserName(writer);
+        removed.setMomentId(momentId);
+        if (writer != owner) {
+            // Existing notifications have no commentId. Both rows use the
+            // same timestamp and exact text. Never remove likes or all repeats.
+            std::unique_ptr<sql::PreparedStatement> find(db->prepareStatement(
+                "SELECT notificationId FROM momentNotification WHERE momentId=? "
+                "AND interactionType=2 AND createdAt=? AND BINARY actorUserName=BINARY ? "
+                "AND BINARY recipientUserName=BINARY ? AND BINARY commentContent=BINARY ? "
+                "ORDER BY notificationId LIMIT 1 FOR UPDATE"));
+            find->setUInt64(1, momentId);
+            find->setUInt64(2, row->getUInt64(2));
+            find->setString(3, writer);
+            find->setString(4, owner);
+            find->setString(5, row->getString(3));
+            std::unique_ptr<sql::ResultSet> match(find->executeQuery());
+            if (match->next()) {
+                removed.setNotificationId(match->getUInt64(1));
+                std::unique_ptr<sql::PreparedStatement> erase(db->prepareStatement(
+                    "DELETE FROM momentNotification WHERE notificationId=?"));
+                erase->setUInt64(1, removed.getNotificationId());
+                erase->executeUpdate();
+            }
+        }
+        std::unique_ptr<sql::PreparedStatement> hide(db->prepareStatement(
+            "UPDATE momentComment SET status=1,content='',updatedAt=?,deletedAt=? "
+            "WHERE commentId=? AND momentId=? AND status=0"));
+        hide->setUInt64(1, now);
+        hide->setUInt64(2, now);
+        hide->setUInt64(3, commentId);
+        hide->setUInt64(4, momentId);
+        if (hide->executeUpdate()!=1) throw std::runtime_error("Comment update failed");
+        std::unique_ptr<sql::PreparedStatement> count(db->prepareStatement(
+            "UPDATE moment SET commentCount=(SELECT COUNT(*) FROM momentComment "
+            "WHERE momentId=? AND status=0),updatedAt=? WHERE momentId=?"));
+        count->setUInt64(1, momentId);
+        count->setUInt64(2, now);
+        count->setUInt64(3, momentId);
+        count->executeUpdate();
+        db->commit();
+        db->setAutoCommit(true);
+        return true;
+    }
+    catch (...) {
+        rollbackQuietly(db);
         throw;
     }
 }
@@ -519,14 +611,14 @@ std::vector<MomentCommentModel> MomentDao::getComments(
     return comments;
 }
 
-void MomentDao::lockVisibleMoment(
+std::string MomentDao::lockVisibleMoment(
     sql::Connection* connection,
     std::uint64_t momentId,
     const std::string& viewerUserName) const
 {
     std::unique_ptr<sql::PreparedStatement> statement(
         connection->prepareStatement(
-            "SELECT m.momentId FROM moment m WHERE m.momentId = ? AND m.status = 0 "
+            "SELECT m.authorUserName FROM moment m WHERE m.momentId = ? AND m.status = 0 "
             "AND (m.authorUserName = ? OR m.visibility = 0 OR "
             "(m.visibility = 1 AND EXISTS (SELECT 1 FROM friendrelation fr "
             "WHERE fr.status = 1 AND ((fr.fromUserId = ? AND fr.toUserId = m.authorUserName) "
@@ -540,6 +632,7 @@ void MomentDao::lockVisibleMoment(
     {
         throw std::runtime_error("Moment not found or not visible");
     }
+    return result->getString(1).asStdString();
 }
 
 std::string MomentDao::getAuthorUserName(std::uint64_t momentId) const

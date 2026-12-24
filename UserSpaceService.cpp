@@ -1,4 +1,5 @@
 #include "UserSpaceService.h"
+#include "AccessPolicy.h"
 #include "GamePresence.h"
 
 #include <algorithm>
@@ -55,12 +56,9 @@ std::uint64_t currentTimeMillis()
 
 std::uint64_t readUInt64(const Json::Value& value)
 {
-    if (value.isUInt64()) return value.asUInt64();
-    if (value.isInt64() && value.asInt64() > 0)
-        return static_cast<std::uint64_t>(value.asInt64());
-    if (value.isString() && !value.asString().empty())
-        return std::stoull(value.asString());
-    return 0;
+    if ((value.type() == Json::intValue || value.type() == Json::uintValue)
+        && value.isUInt64()) return value.asUInt64();
+    return value.isString() ? access_policy::positiveId(value.asString()) : 0;
 }
 
 Json::Value recentGameIds(const std::string& owner, const std::string& viewer)
@@ -108,11 +106,18 @@ Json::Value messageToJson(const SpaceGuestbookMessageModel& message)
 Json::Value UserSpaceService::detail(const std::string& userName,
                                      const Json::Value& request) const
 {
+    if (!request.isObject() ||
+        (request.isMember("targetUserName") && !request["targetUserName"].isString()) ||
+        (request.isMember("messageLimit") && !request["messageLimit"].isUInt()))
+        return response(101, "Invalid request");
     const auto owner = trim(request.get("targetUserName", userName).asString());
     if (owner.empty() || owner.size() > 50)
         return response(101, "Invalid target user");
     const auto requestedLimit = request.get("messageLimit", 30).asUInt();
-    const auto limit = std::max(1U, std::min(requestedLimit, 100U));
+    const auto limit = (std::max)(1U, (std::min)(requestedLimit, 100U));
+    const auto before = readUInt64(request["beforeMessageId"]);
+    if (request.isMember("beforeMessageId") && !before)
+        return response(101, "Invalid message cursor");
     try
     {
         if (owner != userName &&
@@ -130,7 +135,7 @@ Json::Value UserSpaceService::detail(const std::string& userName,
         else
         {
             data["messages"] = Json::arrayValue;
-            for (const auto& message : UserSpaceDao().listMessages(owner, limit))
+            for (const auto& message : UserSpaceDao().listMessages(owner, limit, before))
                 data["messages"].append(messageToJson(message));
         }
         return successWithData(std::move(data));

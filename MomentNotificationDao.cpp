@@ -68,7 +68,19 @@ MomentNotificationModel MomentNotificationDao::create(
     std::uint64_t createdAt) const
 {
     auto pooled = DatabaseConnectionPool::instance().acquire();
-    sql::Connection* connection = pooled.operator->();
+    return createOn(pooled.operator->(), recipientUserName, actorUserName,
+                    momentId, interactionType, commentContent, createdAt);
+}
+
+MomentNotificationModel MomentNotificationDao::createOn(
+    sql::Connection* connection,
+    const std::string& recipientUserName,
+    const std::string& actorUserName,
+    std::uint64_t momentId,
+    std::uint8_t interactionType,
+    const std::string& commentContent,
+    std::uint64_t createdAt) const
+{
     std::unique_ptr<sql::PreparedStatement> statement(
         connection->prepareStatement(
             "INSERT INTO momentNotification "

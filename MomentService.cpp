@@ -51,16 +51,9 @@ std::string toLower(std::string value)
 
 std::uint64_t readUInt64(const Json::Value& value)
 {
-    if (value.isUInt64()) return value.asUInt64();
-    if (value.isInt64() && value.asInt64() > 0)
-    {
-        return static_cast<std::uint64_t>(value.asInt64());
-    }
-    if (value.isString() && !value.asString().empty())
-    {
-        return std::stoull(value.asString());
-    }
-    return 0;
+    if ((value.type() == Json::intValue || value.type() == Json::uintValue)
+        && value.isUInt64()) return value.asUInt64();
+    return value.isString() ? access_policy::positiveId(value.asString()) : 0;
 }
 
 std::size_t utf8CharacterCount(const std::string& value)
@@ -455,15 +448,14 @@ Json::Value MomentService::addComment(const std::string& userName,
             UserBlockDao().isBlockedEitherDirection(userName, author))
             return response(403, "Access denied by blacklist");
         const auto now = currentTimeMillis();
+        MomentNotificationModel notification;
         const auto updated = MomentDao().addComment(
-            momentId, userName, content, now);
+            momentId, userName, content, now, notification);
         if (author != userName)
         {
             try
             {
                 MomentNotificationDao notificationDao;
-                const auto notification = notificationDao.create(
-                    author, userName, momentId, 2, content, now);
                 dispatchMomentNotification(
                     notification, notificationDao.unreadCount(author));
             }
@@ -480,6 +472,39 @@ Json::Value MomentService::addComment(const std::string& userName,
         std::cerr << "Add moment comment failed: " << error.what() << '\n';
         return response(102, "Failed to add comment");
     }
+}
+
+Json::Value MomentService::deleteComment(const std::string& userName,
+                                         const Json::Value& request) const
+{
+    if (!request.isObject()) return response(101, "Invalid request");
+    const auto momentId = readUInt64(request["momentId"]);
+    const auto commentId = readUInt64(request["commentId"]);
+    if (!momentId || !commentId) return response(101, "Invalid comment id");
+    MomentNotificationModel removed;
+    try {
+        if (!MomentDao().deleteComment(momentId, commentId, userName, currentTimeMillis(), removed))
+            return response(103, "Comment not found or permission denied");
+    } catch (const std::exception& error) {
+        std::cerr << "Delete moment comment failed: " << error.what() << '\n';
+        return response(102, "Failed to delete comment");
+    }
+    Json::Value data(Json::objectValue);
+    data["momentId"] = Json::UInt64(momentId);
+    data["commentId"] = Json::UInt64(commentId);
+    if (removed.getMomentId()) {
+        try {
+            Json::Value event = data;
+            event["action"] = "commentDeleted";
+            if (userName != removed.getActorUserName())
+                ChatWSServer::notifyMomentInteraction(removed.getActorUserName(), event);
+            event["notificationId"] = Json::UInt64(removed.getNotificationId());
+            ChatWSServer::notifyMomentInteraction(removed.getRecipientUserName(), event);
+        } catch (...) {
+            std::cerr << "Comment deleted; realtime refresh unavailable\n";
+        }
+    }
+    return successWithData(std::move(data));
 }
 
 Json::Value MomentService::deleteMoment(const std::string& userName,

@@ -18,6 +18,7 @@ public:
         ADD_METHOD_TO(MomentController::userList, "/api/moment/userList", drogon::Post);
         ADD_METHOD_TO(MomentController::toggleLike, "/api/moment/toggleLike", drogon::Post);
         ADD_METHOD_TO(MomentController::addComment, "/api/moment/comment", drogon::Post);
+        ADD_METHOD_TO(MomentController::deleteComment, "/api/moment/comment/delete", drogon::Post);
         ADD_METHOD_TO(MomentController::deleteMoment, "/api/moment/delete", drogon::Post);
         ADD_METHOD_TO(MomentController::notifications, "/api/moment/notifications", drogon::Post);
         ADD_METHOD_TO(MomentController::notificationUnreadCount, "/api/moment/notifications/unreadCount", drogon::Post);
@@ -52,6 +53,12 @@ public:
                     std::function<void(const drogon::HttpResponsePtr&)>&& callback)
     {
         handle(request, std::move(callback), &MomentService::addComment);
+    }
+
+    void deleteComment(const drogon::HttpRequestPtr& request,
+                       std::function<void(const drogon::HttpResponsePtr&)>&& callback)
+    {
+        handle(request, std::move(callback), &MomentService::deleteComment);
     }
 
     void deleteMoment(const drogon::HttpRequestPtr& request,

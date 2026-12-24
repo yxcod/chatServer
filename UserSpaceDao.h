@@ -20,7 +20,7 @@ public:
                                std::uint64_t now) const;
     std::vector<SpaceGuestbookMessageModel> listMessages(
         const std::string& ownerUserName,
-        unsigned int limit) const;
+        unsigned int limit, std::uint64_t beforeMessageId = 0) const;
     SpaceGuestbookMessageModel addMessage(
         const std::string& ownerUserName,
         const std::string& authorUserName,

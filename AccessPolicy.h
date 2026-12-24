@@ -66,6 +66,7 @@ inline bool protectedRoute(View path) {
         "/api/merchantReview/reaction",
         "/api/merchantReview/remove",
         "/api/moment/comment",
+        "/api/moment/comment/delete",
         "/api/moment/delete",
         "/api/moment/notifications",
         "/api/moment/notifications/readAll",

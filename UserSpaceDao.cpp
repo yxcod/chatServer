@@ -143,7 +143,7 @@ UserSpaceModel UserSpaceDao::updateCover(const std::string& ownerUserName,
 
 std::vector<SpaceGuestbookMessageModel> UserSpaceDao::listMessages(
     const std::string& ownerUserName,
-    unsigned int limit) const
+    unsigned int limit, std::uint64_t beforeMessageId) const
 {
     auto pooled = DatabaseConnectionPool::instance().acquire();
     std::unique_ptr<sql::PreparedStatement> statement(
@@ -155,9 +155,11 @@ std::vector<SpaceGuestbookMessageModel> UserSpaceDao::listMessages(
             "FROM spaceGuestbookMessage m LEFT JOIN userinfo u "
             "ON BINARY u.userName = BINARY m.authorUserName "
             "WHERE m.ownerUserName = ? "
-            "AND m.status = 0 ORDER BY m.messageId DESC LIMIT ?"));
+            "AND m.status = 0 " + std::string(beforeMessageId ? "AND m.messageId < ? " : "") +
+            "ORDER BY m.messageId DESC LIMIT ?"));
     statement->setString(1, ownerUserName);
-    statement->setUInt(2, limit);
+    if (beforeMessageId) statement->setUInt64(2, beforeMessageId);
+    statement->setUInt(beforeMessageId ? 3 : 2, limit);
     std::unique_ptr<sql::ResultSet> result(statement->executeQuery());
     std::vector<SpaceGuestbookMessageModel> messages;
     while (result->next()) messages.push_back(readMessage(*result));
@@ -193,13 +195,23 @@ bool UserSpaceDao::deleteMessage(std::uint64_t messageId,
     auto pooled = DatabaseConnectionPool::instance().acquire();
     std::unique_ptr<sql::PreparedStatement> statement(
         pooled->prepareStatement(
-            "UPDATE spaceGuestbookMessage SET status = 1, updatedAt = ?, "
+            "UPDATE spaceGuestbookMessage SET status = 1, content = '', updatedAt = ?, "
             "deletedAt = ? WHERE messageId = ? AND status = 0 AND "
-            "(ownerUserName = ? OR authorUserName = ?)"));
+            "(BINARY ownerUserName = BINARY ? OR BINARY authorUserName = BINARY ?)"));
     statement->setUInt64(1, now);
     statement->setUInt64(2, now);
     statement->setUInt64(3, messageId);
     statement->setString(4, operatorUserName);
     statement->setString(5, operatorUserName);
-    return statement->executeUpdate() == 1;
+    if (statement->executeUpdate() == 1) return true;
+    // A lost response or simultaneous owner removal must not strand a stale
+    // guestbook item. Confirm prior deletion only to the same two actors.
+    std::unique_ptr<sql::PreparedStatement> retry(pooled->prepareStatement(
+        "SELECT 1 FROM spaceGuestbookMessage WHERE messageId=? AND status=1 "
+        "AND (BINARY ownerUserName=BINARY ? OR BINARY authorUserName=BINARY ?)"));
+    retry->setUInt64(1, messageId);
+    retry->setString(2, operatorUserName);
+    retry->setString(3, operatorUserName);
+    std::unique_ptr<sql::ResultSet> prior(retry->executeQuery());
+    return prior->next();
 }

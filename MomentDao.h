@@ -9,6 +9,7 @@
 #include "MomentCommentModel.h"
 #include "MomentMediaModel.h"
 #include "MomentModel.h"
+#include "MomentNotificationModel.h"
 
 class MomentDao
 {
@@ -28,7 +29,11 @@ public:
     MomentModel addComment(std::uint64_t momentId,
                            const std::string& userName,
                            const std::string& content,
-                           std::uint64_t now) const;
+                           std::uint64_t now,
+                           MomentNotificationModel& notification) const;
+    bool deleteComment(std::uint64_t momentId, std::uint64_t commentId,
+                       const std::string& actor, std::uint64_t now,
+                       MomentNotificationModel& removed) const;
     std::vector<std::string> deleteMoment(std::uint64_t momentId,
                                           const std::string& authorUserName) const;
     std::string getAuthorUserName(std::uint64_t momentId) const;
@@ -41,7 +46,7 @@ private:
                                            std::uint64_t momentId) const;
     std::vector<MomentCommentModel> getComments(sql::Connection* connection,
                                                 std::uint64_t momentId) const;
-    void lockVisibleMoment(sql::Connection* connection,
+    std::string lockVisibleMoment(sql::Connection* connection,
                            std::uint64_t momentId,
                            const std::string& viewerUserName) const;
 };
