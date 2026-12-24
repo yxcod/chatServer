@@ -1,4 +1,5 @@
 #include "PointsDao.h"
+#include "SystemNoticeDao.h"
 #include "DatabaseConnectionPool.h"
 #include "AccessPolicy.h"
 #include <jdbc/cppconn/prepared_statement.h>
@@ -63,10 +64,19 @@ PointGiftModel loadGift(Db& db, const string& id, bool lock) {
     check(g.id==id && !id.empty(),404);
     return g;
 }
-void refund(Db& db, PointGiftModel& g, Number now, const string& state) {
+void refund(Db& db, PointGiftModel& g, Number now, const string& state, Args& recipients) {
     check(write(db,"UPDATE point_gift SET remaining=0,available=0,state=? WHERE id=? AND state='open'",
                 {state,g.id})==1,409);
     post(db,g.sender,"refund",g.remaining,g.id,"",g.note,now);
+    const bool direct = g.mode=="direct";
+    const auto kind = state=="returned" ? "gift_returned" : direct ? "gift_expired" : "bag_expired";
+    recipients.push_back(notices::SystemNoticeDao::append(db,
+        {g.sender,0,kind,g.id,"",g.remaining,now}));
+    if (direct && state=="expired") {
+        const auto recipient = notices::SystemNoticeDao::append(db,
+            {g.recipient,0,"gift_missed",g.id,"",g.remaining,now});
+        if (!recipient.empty()) recipients.push_back(recipient);
+    }
     g.state=state;
     g.remaining=g.available=0;
 }
@@ -261,7 +271,7 @@ void act(Db& db, const Command& c, Result& out) {
     if (g.state!="open") return;
     const auto now=clockMs(db);
     if (now>=g.expires || c.op=="return") {
-        refund(db,g,now,now>=g.expires?"expired":"returned");
+        refund(db,g,now,now>=g.expires?"expired":"returned",out.noticeAccounts);
         return;
     }
     if (sender || out.mine) return;
@@ -278,6 +288,10 @@ void act(Db& db, const Command& c, Result& out) {
     check(write(db,"UPDATE point_gift SET remaining=?,available=?,state=? WHERE id=? AND state='open'",
         {to_string(g.remaining),to_string(g.available),g.state,g.id})==1,409);
     post(db,owner,"claim",delta,g.id,"",g.note,now);
+    if (g.state=="done") {
+        out.noticeAccounts.push_back(notices::SystemNoticeDao::append(db,
+            {g.sender,0,direct?"gift_claimed":"bag_completed",g.id,"",g.total,now}));
+    }
     out.mine=delta;
 }
 } // namespace
@@ -317,6 +331,9 @@ Result PointsDao::execute(const Command& c) {
             check(!c.admin.empty());
             const auto now=clockMs(db);
             post(db,owner,c.op,delta,"",c.key,c.note,now);
+            const auto entry = one(db,"SELECT LAST_INSERT_ID()");
+            out.noticeAccounts.push_back(notices::SystemNoticeDao::append(db,
+                {owner,0,c.op=="grant"?"official_grant":"official_deduct",entry,c.note,c.amount,now}));
             write(db,"INSERT INTO admin_event(at_ms,kind,actor,account,reason) VALUES(?,?,?,?,?)",
                 {to_string(now),c.op,c.admin,account,to_string(delta)+" "+c.note});
         }
@@ -324,7 +341,8 @@ Result PointsDao::execute(const Command& c) {
     db.commit();
     return out;
 }
-void PointsDao::expire() {
+std::vector<string> PointsDao::expire() {
+    Args recipients;
     auto db=DatabaseConnectionPool::instance().acquire();
     db->setAutoCommit(false);
     // Bound each transaction and permit more than one server instance.
@@ -334,8 +352,9 @@ void PointsDao::expire() {
                         "ORDER BY expires_ms LIMIT 1 FOR UPDATE SKIP LOCKED",{to_string(now)});
         if (id.empty()) { db->commit(); break; }
         auto g=loadGift(*db,id,true);
-        refund(*db,g,now,"expired");
+        refund(*db,g,now,"expired",recipients);
         db->commit();
     }
+    return recipients;
 }
 }

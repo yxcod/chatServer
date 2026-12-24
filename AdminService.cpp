@@ -15,6 +15,7 @@
 #include "AdminDao.h"
 #include "PointsDao.h"
 #include "PointsService.h"
+#include "SystemNoticeService.h"
 #include "ChatManageController.h"
 #include "Logger.h"
 #include <trantor/net/EventLoopThread.h>
@@ -681,11 +682,26 @@ void install()
     static trantor::EventLoopThread settlement;
     settlement.run();
     auto expirePoints = [] {
-        try { points::PointsDao::expire(); }
-        catch (...) { LOG_ERROR << "Points settlement failed; check points.sql"; }
+        try { ChatWSServer::notifySystemNotices(points::PointsDao::expire()); }
+        catch (...) { LOG_ERROR << "Points settlement failed; check points.sql and system_notice.sql"; }
     };
     settlement.getLoop()->queueInLoop(expirePoints);
     settlement.getLoop()->runEvery(15.0,expirePoints);
+    app().registerHandler("/api/system/notices", [](const HttpRequestPtr &req, Callback &&cb) {
+        Value data;
+        try {
+            require(req->body().size() <= 1024);
+            const auto body = req->getJsonObject();
+            require(body != nullptr);
+            data = notices::SystemNoticeService::handle(
+                *body, req->attributes()->get<std::string>("verified-actor"));
+        } catch (int status) { data["code"]=status; }
+        catch (...) {
+            LOG_ERROR << "Cannot load system notices; verify system_notice.sql";
+            data["code"]=503;
+        }
+        reply(cb,200,data);
+    }, {Post});
     app().registerHandler("/api/points", [](const HttpRequestPtr &req, Callback &&cb) {
         Value data;
         try {

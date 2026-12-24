@@ -78,6 +78,8 @@ int main() {
         body["userName"]="member";
         assert(allowRequest(req,"member") && !allowRequest(req,"other") && !allowRequest(req,""));
     }
+    req->route="/api/system/notices";
+    assert(!anonymous(req->route) && !allowRequest(req,"") && allowRequest(req,"member"));
     req->route="/api/report/submit";
     assert(!anonymous(req->route) && !allowRequest(req,"") && allowRequest(req,"member"));
     req->route="/api/friend/friendApply";

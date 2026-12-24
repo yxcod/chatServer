@@ -62,6 +62,7 @@ Command parse(const Json::Value& q, const string& actor, const string& admin) {
 Json::Value PointsService::handle(const Json::Value& q,const string& actor,const string& admin) {
     auto c=parse(q,actor,admin);
     auto result=PointsDao::execute(c);
+    ChatWSServer::notifySystemNotices(result.noticeAccounts);
     Json::Value out;
     out["code"]=100;
     if (c.op=="list" || c.op=="balance") {

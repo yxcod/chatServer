@@ -34,7 +34,10 @@ db "$schema" -e "ALTER TABLE login ADD password VARCHAR(60), ADD salt VARCHAR(60
 db "$schema" < sql/admin_phase1.sql
 db "$schema" < sql/points.sql
 db "$schema" < sql/points.sql
-cp AccountDeletionDao.* PointsDao.* PointsService.* PointsModel.h AccessPolicy.h "$tmp"
+db "$schema" < sql/system_notice.sql
+db "$schema" < sql/system_notice.sql
+db "$schema" -e "ALTER TABLE groupMember ADD quitTime BIGINT"
+cp GroupMemberDao.* GroupMemberModel.h SystemNotice* AccountDeletionDao.* PointsDao.* PointsService.* PointsModel.h AccessPolicy.h "$tmp"
 cat > "$tmp/DatabaseConnectionPool.h" <<'CPP'
 #pragma once
 #include <jdbc/mysql_driver.h>
@@ -54,7 +57,11 @@ struct DatabaseConnectionPool {
 CPP
 cat >"$tmp/Logger.h" <<'CPP'
 #include <iostream>
+#include "DatabaseConnectionPool.h"
+#include <jdbc/cppconn/prepared_statement.h>
+#include <jdbc/cppconn/resultset.h>
 struct Logger {
+    auto createConnection(){return DatabaseConnectionPool::instance().acquire();}
     static Logger& GetInstance() { static Logger logger; return logger; }
     void error(const std::string& e){ std::cerr<<e<<std::endl; }
 };
@@ -62,10 +69,12 @@ CPP
 cat >"$tmp/ChatManageController.h" <<'CPP'
 #include <iostream>
 #define LOG_WARN std::cerr
-struct ChatWSServer {static void publishPoints(const std::vector<std::string>&,Json::Value){}};
+struct ChatWSServer {static void notifySystemNotices(const std::vector<std::string>&){} static void publishPoints(const std::vector<std::string>&,Json::Value){}};
 CPP
 cat >"$tmp/test.cpp" <<'CPP'
 #include "PointsService.h"
+#include "SystemNoticeService.h"
+#include "GroupMemberDao.h"
 #include "AccountDeletionDao.h"
 #include "PointsDao.h"
 #include "DatabaseConnectionPool.h"
@@ -156,6 +165,60 @@ int main(){
     assert(call("user1",list)["balance"].asInt()==781);
     J balance;balance["op"]="balance";
     assert(call("user1",balance)["balance"].asInt()==781);
+    auto notice=[](const string& actor, string op, int cursor=0){
+        J q; q["op"]=op; q["owner"]="user1"; // client-supplied owner is ignored
+        if(cursor)q[op=="read"?"through":"before"]=cursor;
+        return notices::SystemNoticeService::handle(q,actor);
+    };
+    auto notifications=notice("user1","list");
+    assert(notifications["latest"]==6 && notifications["read"]==0);
+    const auto& rows=notifications["rows"];
+    assert(rows[0]["kind"]=="bag_expired" && rows[0]["amount"]==80);
+    assert(rows[1]["kind"]=="bag_completed" && rows[2]["kind"]=="gift_returned");
+    assert(rows[3]["kind"]=="gift_claimed" && rows[4]["kind"]=="official_deduct");
+    assert(rows[5]["kind"]=="official_grant" && rows[5]["label"]=="奖励");
+    assert(notice("user1","list",3)["rows"].size()==2);
+    assert(notice("user1","read",5)["read"]==5);
+    assert(notice("user1","read",3)["read"]==5);
+    assert(notice("user1","read",99)["read"]==5);
+    assert(notice("user2","summary")["latest"]==0);
+    J gift=send; gift["key"]="5555555555555555"; gift["mode"]="direct";
+    gift["target"]="user2";gift["shares"]=1;gift["amount"]=15;
+    assert(call("user1",gift)["code"]==100);
+    sqlRun("UPDATE point_gift SET expires_ms=1 WHERE state='open'");
+    assert(PointsDao::expire().size()==2);assert(PointsDao::expire().empty());
+    assert(notice("user1","summary")["rows"][0]["kind"]=="gift_expired");
+    assert(notice("user2","summary")["rows"][0]["kind"]=="gift_missed");
+    assert(notice("user1","read",6)["latest"]==7);
+    // Test the production membership update, rollback and voluntary leave.
+    GroupMemberDao members;
+    sqlRun("CREATE TRIGGER reject_notice BEFORE INSERT ON system_notice FOR EACH ROW SIGNAL SQLSTATE '45000'");
+    grant["key"]="0011223344556677";
+    try { PointsService::handle(grant,"","operator");assert(false); } catch(const sql::SQLException&) {}
+    assert(call("user1",balance)["balance"].asInt()==781);
+    assert(notice("user1","summary")["latest"]==7);
+    assert(!members.markQuit(1,"user3",123,true,"Group"));
+    assert(members.isUserInGroup(1,"user3"));
+    sqlRun("DROP TRIGGER reject_notice");
+    assert(members.markQuit(1,"user3",124,true,"Group"));
+    assert(!members.markQuit(1,"user3",125,true,"Group"));
+    auto removed=notice("user3","list");
+    assert(removed["latest"]==1 && removed["rows"][0]["label"]=="Group");
+    assert(removed["rows"][0]["kind"]=="group_removed");
+    assert(members.markQuit(1,"user4",125,false,"Group"));
+    assert(notice("user4","list")["latest"]==0);
+    grant["id"]="4"; grant["op"]="grant";
+    for(int i=0;i<23;++i){
+        grant["key"]="abcdefabcdefab"+std::to_string(10+i);
+        assert(call("",grant)["code"]==100);
+    }
+    auto recent=notice("user4","list");
+    assert(recent["rows"].size()==20 && recent["rows"][19]["seq"]==4);
+    assert(notice("user4","list",4)["rows"].size()==3);
+    assert(notice("user4","read",23)["read"]==23);
+    assert(notice("user1","summary")["read"]==6);
+    sqlRun("DELETE FROM system_notice_state WHERE owner_id = (SELECT id FROM login WHERE userAccount = 'user4')");
+    assert(notice("user4","list")["latest"]==0);
     // Concurrent distinct attempts cannot overdraw.
     send["amount"]=600;
     std::atomic<int> ok{0};
@@ -165,13 +228,15 @@ int main(){
 }
 CPP
 ${CXX:-c++} -std=c++17 -pthread -I"$JDBC_PREFIX/include" -L"$JDBC_PREFIX/lib64" -L"$JDBC_PREFIX/lib" \
- -I/opt/homebrew/include -L/opt/homebrew/lib "$tmp/AccountDeletionDao.cpp" "$tmp/PointsDao.cpp" "$tmp/PointsService.cpp" "$tmp/test.cpp" \
+ -I/opt/homebrew/include -L/opt/homebrew/lib "$tmp/GroupMemberDao.cpp" "$tmp/SystemNoticeDao.cpp" "$tmp/SystemNoticeService.cpp" \
+ "$tmp/AccountDeletionDao.cpp" "$tmp/PointsDao.cpp" "$tmp/PointsService.cpp" "$tmp/test.cpp" \
  -lmysqlcppconn -ljsoncpp -o "$tmp/check"
 TEST_SCHEMA="$schema" "$tmp/check"
-test "$(db "$schema" -N -e 'SELECT SUM(balance)+(SELECT SUM(remaining) FROM point_gift) FROM point_wallet')" = 990
+# Net 990 for user1 and 23 grants of 10 for user4.
+test "$(db "$schema" -N -e 'SELECT SUM(balance)+(SELECT SUM(remaining) FROM point_gift) FROM point_wallet')" = 1220
 test "$(db "$schema" -N -e 'SELECT COUNT(*) FROM point_wallet w WHERE balance<>(SELECT SUM(delta) FROM point_entry WHERE owner_id=w.owner_id)')" = 0
-test "$(db "$schema" -N -e 'SELECT COUNT(*) FROM chatrecord')" = 2
+test "$(db "$schema" -N -e 'SELECT COUNT(*) FROM chatrecord')" = 3
 test "$(db "$schema" -N -e 'SELECT COUNT(*) FROM groupMessage')" = 3
-test "$(db "$schema" -N -e 'SELECT COUNT(*) FROM admin_event')" = 2
+test "$(db "$schema" -N -e 'SELECT COUNT(*) FROM admin_event')" = 25
 test "$(db "$schema" -N < sql/points_check.sql)" = 0
 echo 'points: OK'

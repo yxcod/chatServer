@@ -49,6 +49,9 @@
     <ClInclude Include="PointsModel.h">
       <Filter>源文件</Filter>
     </ClInclude>
+    <ClInclude Include="SystemNoticeModel.h">
+      <Filter>源文件</Filter>
+    </ClInclude>
     <ClInclude Include="PasswordRecovery.h">
       <Filter>源文件</Filter>
     </ClInclude>
@@ -67,10 +70,16 @@
     <ClInclude Include="PointsDao.h">
       <Filter>源文件</Filter>
     </ClInclude>
+    <ClInclude Include="SystemNoticeDao.h">
+      <Filter>源文件</Filter>
+    </ClInclude>
     <ClInclude Include="AdminService.h">
       <Filter>源文件</Filter>
     </ClInclude>
     <ClInclude Include="PointsService.h">
+      <Filter>源文件</Filter>
+    </ClInclude>
+    <ClInclude Include="SystemNoticeService.h">
       <Filter>源文件</Filter>
     </ClInclude>
     <ClInclude Include="LoginDao.h">
@@ -266,10 +275,16 @@
     <ClCompile Include="PointsDao.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
+    <ClCompile Include="SystemNoticeDao.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
     <ClCompile Include="AdminService.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="PointsService.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="SystemNoticeService.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="LoginDao.cpp">

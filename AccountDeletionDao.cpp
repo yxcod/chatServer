@@ -117,6 +117,11 @@ AccountDeletionResult AccountDeletionDao::deleteAccount(
         executeForUser(*connection,
             "DELETE FROM pushDeviceRegistration WHERE userName = ?", userName);
 
+        // The private inbox belongs only to this account. Financial ledger rows are independent.
+        executeForUser(*connection,
+            "DELETE FROM system_notice_state WHERE owner_id = (SELECT id FROM login WHERE userAccount = ?)",
+            userName);
+
         executeForUserTwice(*connection,
             "DELETE FROM momentNotification "
             "WHERE recipientUserName = ? OR actorUserName = ?", userName);

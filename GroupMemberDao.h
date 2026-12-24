@@ -21,7 +21,8 @@ public:
     std::vector<GroupMemberModel> getGroupsByUser(const std::string& userId) const;
 
     // 标记成员退出群
-    bool markQuit(uint64_t groupId, const std::string& userId, uint64_t quitTime);
+    bool markQuit(uint64_t groupId, const std::string& userId, uint64_t quitTime,
+                              bool removedByOther, const std::string& groupName);
     // 判断某 user 是否在指定群中（可根据需要排除已退出成员）
     bool isUserInGroup(uint64_t groupId, const std::string& userId) const;
     // 返回有效群成员的角色：0-普通成员，1-管理员，2-群主。

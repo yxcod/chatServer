@@ -4,6 +4,6 @@ namespace points {
 class PointsDao {
 public:
     static Result execute(const Command& command);
-    static void expire();
+    static std::vector<string> expire();
 };
 }

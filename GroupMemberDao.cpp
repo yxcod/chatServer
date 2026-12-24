@@ -1,4 +1,5 @@
 #include "GroupMemberDao.h"
+#include "SystemNoticeDao.h"
 
 GroupMemberDao::GroupMemberDao() = default;
 
@@ -137,11 +138,13 @@ std::vector<GroupMemberModel> GroupMemberDao::getGroupsByUser(const std::string&
     return result;
 }
 
-bool GroupMemberDao::markQuit(uint64_t groupId, const std::string& userId, uint64_t quitTime)
+bool GroupMemberDao::markQuit(uint64_t groupId, const std::string& userId, uint64_t quitTime,
+                              bool removedByOther, const std::string& groupName)
 {
     try
     {
         auto con = Logger::GetInstance().createConnection();
+        con->setAutoCommit(false);
         std::unique_ptr<sql::PreparedStatement> pstmt(
             con->prepareStatement(
                 "UPDATE groupMember "
@@ -152,7 +155,12 @@ bool GroupMemberDao::markQuit(uint64_t groupId, const std::string& userId, uint6
         pstmt->setUInt64(2, groupId);
         pstmt->setString(3, userId);
 
-        return pstmt->executeUpdate() > 0;
+        if (pstmt->executeUpdate()!=1) return false;
+        if (removedByOther) {
+            notices::SystemNoticeDao::removed(*con,userId,groupId,groupName,quitTime);
+        }
+        con->commit();
+        return true;
     }
     catch (const std::exception& e)
     {

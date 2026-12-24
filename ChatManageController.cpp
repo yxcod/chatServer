@@ -796,6 +796,18 @@ void ChatWSServer::notifyGroupSystemMessages(
     }
 }
 
+void ChatWSServer::notifySystemNotices(const std::vector<std::string>& accounts) noexcept
+{
+    if (accounts.empty()) return;
+    try {
+        Json::Value hint;
+        hint["type"] = "systemNoticeChanged";
+        sendToUsers(std::unordered_set<std::string>(accounts.begin(), accounts.end()), hint);
+    } catch (...) {
+        LOG_WARN << "Notice saved; realtime hint unavailable";
+    }
+}
+
 void ChatWSServer::publishPoints(const std::vector<std::string>& users, Json::Value message)
 {
     const bool group = message["receiveType"].asInt()==2;

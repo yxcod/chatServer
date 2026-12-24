@@ -624,7 +624,8 @@ Json::Value GroupService::minuGroupMember(const Json::Value& memberInfo)
 		}
 
 		// 先标记用户退群
-		if (groupMemberDao.markQuit(groupId64, userId, Logger::GetInstance().getcurrentTime()))
+		if (groupMemberDao.markQuit(groupId64, userId, Logger::GetInstance().getcurrentTime(),
+                                    !leavingVoluntarily, groupModel.getGroupName()))
 		{
 			anySuccess = true;
 			itemResult["code"] = 100;

@@ -31,6 +31,7 @@ struct Result {
     PointWalletModel wallet;
     PointGiftModel gift;
     std::vector<PointEntryModel> entries;
+    std::vector<string> noticeAccounts;
     Number pending = 0;
     int mine = 0;
     bool publish = false, canClaim = false;

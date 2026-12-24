@@ -77,7 +77,7 @@ inline bool protectedRoute(View path) {
         "/api/push/appState",
         "/api/push/register",
         "/api/push/unregister",
-        "/api/report/submit", "/api/points",
+        "/api/report/submit", "/api/points", "/api/system/notices",
         "/api/space/detail",
         "/api/space/message/add",
         "/api/space/message/delete",
