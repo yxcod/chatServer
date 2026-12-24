@@ -31,7 +31,21 @@ export type EventRow = {
 export type Page<T> = { rows: T[]; total: number }
 export type Detail = Page<Account> & { history: Page<EventRow>; logins: Page<EventRow> }
 export type SafetyState = { phase: number; generation: number; cleanupError: boolean }
-export type Pending = SafetyState & { pendingCount: number; latestAccount?: string }
+export type Report = {
+  id: string
+  targetId: string
+  target: string
+  reporter: string
+  category: string
+  description: string
+  created: number
+  decision: 'pending' | 'ban' | 'dismiss'
+  reviewed: number
+  reviewer: string
+  reason: string
+  expires: number
+}
+export type Pending = SafetyState & { reportCount?: number; pendingCount: number; latestAccount?: string }
 export type Recovery = { id: string; account: string; expires: number }
 export type Stats = Pending & {
   total: number
@@ -76,7 +90,8 @@ export async function request<T>(action: string, fields: Record<string, unknown>
       404: '找不到此账号或管理接口',
       422: '管理员密码错误，请重新输入',
       424: '签名密钥缺失或不匹配，未开启安全模式',
-      409: action.startsWith('safety') ? '确认已过期或状态已改变，请刷新后重试' : '账号状态已变更，请刷新详情后重试',
+      409: action.startsWith('safety') ? '确认已过期或状态已改变，请刷新后重试'
+        : action.endsWith('Report') ? '举报已处理或账号状态已变更，请重新核实' : '账号状态已变更，请刷新详情后重试',
       410: '安全码已失效，请刷新申请列表',
       423: '用户当前在线，请先强制下线，再重新打开账号详情',
       429: '登录尝试过多，请五分钟后再试',
@@ -107,6 +122,8 @@ export const labels: Record<string, string> = {
   safetyStop: '关闭安全模式',
   safetyDenied: '安全模式密码校验失败',
   ban: '封禁账号',
+  banReport: '封禁并结案',
+  dismissReport: '不封禁结案',
   unban: '解除封禁',
   kick: '强制下线',
   resetPassword: '重置密码',

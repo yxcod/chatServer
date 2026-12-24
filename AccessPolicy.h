@@ -77,6 +77,7 @@ inline bool protectedRoute(View path) {
         "/api/push/appState",
         "/api/push/register",
         "/api/push/unregister",
+        "/api/report/submit",
         "/api/space/detail",
         "/api/space/message/add",
         "/api/space/message/delete",
@@ -125,12 +126,13 @@ inline const char* actorField(View p) {
         p == "/api/group/resource/delete") return "userName";
     return nullptr;
 }
-inline uint64_t groupNumber(View s) {
+inline uint64_t positiveId(View s) {
     if (s.empty() || s.front()=='0') return 0;
     uint64_t id = 0;
     const auto r = std::from_chars(s.data(), s.data()+s.size(), id);
     return r.ec == std::errc{} && r.ptr == s.data()+s.size() ? id : 0;
 }
+inline uint64_t groupNumber(View s) { return positiveId(s); }
 inline bool pairMatches(View a, View b, View actor, View other) {
     return !actor.empty() && !other.empty() && actor != other &&
         ((a == actor && b == other) || (b == actor && a == other));

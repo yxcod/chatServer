@@ -10,6 +10,13 @@ inline Millis midnight(Millis ms)
 {
     return ms - (ms + 8 * 3600000) % day;
 }
+struct UserReportModel
+{
+    std::string id, reporterId, targetId, category, description, decision, reviewer, reason;
+    Millis created = 0, reviewed = 0, expires = 0;
+    std::string reporter, target;
+};
+enum class ReportResult { accepted, duplicate, unavailable, limited };
 struct AdminSafetyModel
 {
     int singleton = 1, phase = 0;

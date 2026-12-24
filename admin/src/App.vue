@@ -2,6 +2,7 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import {
   Bell,
+  Flag,
   ShieldAlert,
   MessagesSquare,
   LayoutDashboard,
@@ -35,6 +36,7 @@ import {
   type Stats,
   type SafetyState,
   type Pending,
+  type Report,
   type Recovery,
   type Account,
   loginRegion,
@@ -47,6 +49,7 @@ import Chart from './Chart.vue'
 const subtitles: Record<string, string> = {
   safety: '全站登录控制与聊天记录清理',
   recovery: '仅显示有效申请 · 请先核实账号归属，再向用户提供安全码',
+  reports: '核对举报内容和账号状态，处理结果将写入操作审计',
   users: '查询账号资料，管理登录会话与封禁状态',
   overview: '用户增长与在线情况 · 北京时间',
   penalty: '查看封禁、解封和强制下线记录',
@@ -58,6 +61,7 @@ const nav = [
   { key: 'overview', title: '数据概览', icon: LayoutDashboard },
   { key: 'users', title: '用户管理', icon: UsersRound },
   { key: 'recovery', title: '安全码申请', icon: Bell },
+  { key: 'reports', title: '举报管理', icon: Flag },
   { key: 'penalty', title: '处罚记录', icon: ShieldBan },
   { key: 'login', title: '登录日志', icon: KeyRound },
   { key: 'audit', title: '操作审计', icon: ScrollText },
@@ -139,10 +143,14 @@ function safetyBusy(value: boolean) {
   saving.value = value
 }
 const pending = ref<Pick<Pending, 'pendingCount' | 'latestAccount'>>({ pendingCount: 0 })
+const reports = ref<Report[]>([])
+const reportCount = ref(0)
+const review = ref<Report>()
 const recoveries = ref<Recovery[]>([])
 const revealed = ref<{ id: string; code: string }>()
 let hideTimer: number
 function updateNotice(data: Pending) {
+  if (data.reportCount != null) reportCount.value = data.reportCount
   if (data.phase != null) safetyChanged(data)
   pending.value = { pendingCount: data.pendingCount || 0, latestAccount: data.latestAccount }
 }
@@ -151,7 +159,10 @@ async function checkNotice() {
   const token = seq
   try {
     const data = await request<Pending>('me')
-    if (token === seq) updateNotice(data)
+    if (token !== seq) return
+    updateNotice(data)
+    if (current.value === 'reports' && state.value !== 1 && total.value !== reportCount.value && !detail.value)
+      refresh(true)
   } catch (e) {
     if (token === seq && e instanceof ApiError && e.status === 401) fail(e)
   }
@@ -185,10 +196,13 @@ function visibilityChanged() {
   else checkNotice()
 }
 function clear() {
+  reportCount.value = 0
   security.value = undefined
   conceal()
   pending.value = { pendingCount: 0 }
   recoveries.value = []
+  reports.value = []
+  review.value = undefined
   ++seq
   owner.value = ''
   password.value = ''
@@ -240,7 +254,7 @@ async function refresh(auto = false): Promise<void> {
   if (auto && (loading.value || document.hidden || detail.value)) return
   const key = current.value,
     token = ++seq
-  if (!auto) {
+  if (!auto || key === 'reports') {
     loading.value = true
     error.value = ''
   }
@@ -266,6 +280,19 @@ async function refresh(auto = false): Promise<void> {
       total.value = data.total
       stat.value = s
       updateNotice(s)
+    } else if (key === 'reports') {
+      const data = await request<Page<Report> & { reportCount: number }>('reports', {
+        reviewed: state.value === 1, page: page.value, interactive,
+      })
+      if (seq !== token) return
+      reports.value = data.rows
+      total.value = data.total
+      reportCount.value = data.reportCount
+      if (page.value > pages.value) {
+        page.value = pages.value
+        loading.value = false
+        return refresh(auto)
+      }
     } else if (key === 'recovery') {
       const data = await request<Pending & { rows: Recovery[] }>('recovery', { page: page.value, interactive })
       if (seq !== token) return
@@ -310,6 +337,8 @@ function go(key: string, s = -1, account = '') {
   confirm.value = ''
   conceal()
   recoveries.value = []
+  reports.value = []
+  review.value = undefined
   current.value = key
   state.value = s
   query.value = filter.value = account
@@ -328,7 +357,7 @@ function search() {
   page.value = 1
   refresh()
 }
-async function openUser(a: Account) {
+async function openUser(a: Pick<Account, 'id'>, report?: Report) {
   const token = ++seq
   lastAction = Date.now()
   loading.value = true
@@ -336,7 +365,10 @@ async function openUser(a: Account) {
   tab.value = 'profile'
   try {
     const data = await request<Detail>('detail', { id: a.id, interactive: true })
-    if (seq === token) detail.value = data
+    if (seq === token) {
+      review.value = report
+      detail.value = data
+    }
   } catch (e) {
     if (seq === token) fail(e)
   } finally {
@@ -350,7 +382,9 @@ function close() {
     return
   }
   detail.value = undefined
+  review.value = undefined
   menu.value = false
+  if (current.value === 'reports' && state.value !== 1 && total.value !== reportCount.value) refresh(true)
 }
 function start(kind: string) {
   confirm.value = kind
@@ -368,7 +402,7 @@ async function apply() {
     duration.value === -1
       ? Math.ceil((Date.parse(until.value + '+08:00') - Date.now()) / 60000)
       : duration.value
-  if (kind === 'ban' && duration.value === -1 && !(minutes > 0 && minutes <= 5256000)) {
+  if ((kind === 'ban' || kind === 'banReport') && duration.value === -1 && !(minutes > 0 && minutes <= 5256000)) {
     error.value = '请选择未来十年内的截止时间'
     return
   }
@@ -382,6 +416,7 @@ async function apply() {
   try {
     await request(kind, {
       id: a.id,
+      reportId: review.value?.id,
       version: a.version,
       reason: reason.value.trim(),
       minutes,
@@ -390,6 +425,7 @@ async function apply() {
     })
     confirm.value = ''
     detail.value = undefined
+    review.value = undefined
     toast.value = labels[kind] + '成功 · ' + a.account
     window.clearTimeout(toastTimer)
     toastTimer = window.setTimeout(() => (toast.value = ''), 3600)
@@ -400,6 +436,7 @@ async function apply() {
     if (e instanceof ApiError && (e.status === 409 || e.status === 423)) {
       confirm.value = ''
       detail.value = undefined
+      review.value = undefined
       saving.value = false
       await refresh()
     }
@@ -495,11 +532,12 @@ onUnmounted(() => {
     <aside :inert="!!selected" :class="{ show: menu }">
       <div class="brand"><MessagesSquare />全信管理中心</div>
       <template v-for="(n, i) in nav" :key="n.key">
-        <small v-if="[0, 1, 4].includes(i)">{{
+        <small v-if="[0, 1, 5].includes(i)">{{
           i === 0 ? '工作台' : i === 1 ? '账号管理' : '系统运维'
         }}</small>
         <button :class="{ chosen: current === n.key }" @click="go(n.key)">
           <component :is="n.icon" />{{ n.title }}
+          <b v-if="n.key === 'reports' && reportCount" class="report-badge">{{ reportCount }}</b>
         </button>
       </template>
       <footer>
@@ -523,6 +561,9 @@ onUnmounted(() => {
         <button v-if="pending.pendingCount && current !== 'recovery'" class="notice" @click="go('recovery')">
           <Bell :size="18" /><span>{{ pending.latestAccount }} 申请了找回密码安全码 · 待处理 {{ pending.pendingCount }} 条</span>
           <ChevronRight :size="17" />
+        </button>
+        <button v-if="reportCount && current !== 'reports'" class="notice" @click="go('reports')">
+          <Flag :size="18" /><span>有 {{ reportCount }} 条举报待处理</span><ChevronRight :size="17" />
         </button>
         <h1>{{ title }}</h1>
         <p class="subtitle">{{ subtitles[current] }}</p>
@@ -604,6 +645,34 @@ onUnmounted(() => {
             <button v-else :disabled="loading" @click="reveal(row)"><KeyRound :size="16" />查看安全码</button>
           </div>
           <div class="pager" v-if="pages > 1">
+            <button :disabled="loading || page === 1" @click="movePage(-1)">上一页</button>
+            {{ page }} / {{ pages }}
+            <button :disabled="loading || page === pages" @click="movePage(1)">下一页</button>
+          </div>
+        </section>
+        <section v-else-if="current === 'reports'" class="list">
+          <div class="tools">
+            <button :class="{ primary: state !== 1 }" @click="go('reports')">待处理（{{ reportCount }}）</button>
+            <button :class="{ primary: state === 1 }" @click="go('reports', 1)">已处理</button>
+            <div class="space" /><small>共 {{ total }} 条</small>
+          </div>
+          <div class="empty" v-if="!reports.length">{{ loading ? '正在加载…' : '暂无举报记录' }}</div>
+          <div class="report-row" v-for="r in reports" :key="r.id">
+            <div>
+              <strong>{{ r.category }}</strong> · 被举报账号 <bdi>{{ r.target }}</bdi>
+              <small>#{{ r.id }} · {{ date(r.created) }} · 举报人 <bdi>{{ r.reporter }}</bdi></small>
+              <p dir="auto">{{ r.description || '未填写补充说明' }}</p>
+              <div v-if="r.decision !== 'pending'" class="review-note">
+                <b>{{ r.decision === 'ban' ? (r.expires ? '封禁至 ' + date(r.expires) : '永久封禁') : '不封禁' }}</b>
+                · {{ r.reason }}
+                <small>{{ r.reviewer }} · {{ date(r.reviewed) }}</small>
+              </div>
+            </div>
+            <button class="link" :disabled="loading" @click="openUser({id: r.targetId}, r)">
+              {{ r.decision === 'pending' ? '查看并处理' : '查看详情' }}<ChevronRight />
+            </button>
+          </div>
+          <div v-if="pages > 1" class="pager">
             <button :disabled="loading || page === 1" @click="movePage(-1)">上一页</button>
             {{ page }} / {{ pages }}
             <button :disabled="loading || page === pages" @click="movePage(1)">下一页</button>
@@ -732,7 +801,7 @@ onUnmounted(() => {
     <div class="mask" v-if="selected" @click.self="close">
       <div class="drawer" :inert="!!confirm" role="dialog" aria-modal="true" aria-label="用户详情">
         <header>
-          <h3>用户详情</h3>
+          <h3>{{ review ? '举报详情 #' + review.id : '用户详情' }}</h3>
           <div class="space" />
           <button aria-label="关闭" @click="close"><X /></button>
         </header>
@@ -752,6 +821,15 @@ onUnmounted(() => {
             }}
           </div>
           <div v-if="error && !confirm" class="alert">{{ error }}</div>
+          <div v-if="review" class="review-note">
+            <strong>{{ review.category }}</strong> · 举报人 <bdi>{{ review.reporter }}</bdi>
+            <small>{{ date(review.created) }}</small>
+            <p dir="auto">{{ review.description || '未填写补充说明' }}</p>
+            <template v-if="review.reviewed">
+              {{ review.decision === 'ban' ? '封禁' : '不封禁' }} · {{ review.reason }}
+              <small>{{ review.reviewer }} · {{ date(review.reviewed) }}</small>
+            </template>
+          </div>
           <div class="tabs">
             <button
               v-for="(label, key) in { profile: '账号资料', history: '处罚历史', logins: '登录记录' }"
@@ -804,7 +882,15 @@ onUnmounted(() => {
           </template>
         </article>
         <footer>
-          <template v-if="selected.state === 0">
+          <template v-if="review">
+            <template v-if="review.decision === 'pending'">
+              <button @click="start('dismissReport')">不封禁结案</button>
+              <button v-if="selected.state === 0" class="danger" @click="start('banReport')">封禁并结案</button>
+              <small v-else>账号{{ stateName(selected.state) }}，结案不会改变账号状态</small>
+            </template>
+            <button v-else @click="close">返回列表</button>
+          </template>
+          <template v-else-if="selected.state === 0">
             <small v-if="selected.online" class="reset-hint">在线用户需先强制下线，再重置密码</small>
             <button :disabled="selected.online" @click="start('resetPassword')">重置密码</button>
             <button @click="start('kick')">强制下线</button>
@@ -818,7 +904,7 @@ onUnmounted(() => {
         <form class="modal" @submit.prevent="apply" role="dialog" aria-modal="true">
           <h3>{{ labels[confirm] }}</h3>
           <p>{{ selected.nick }} · {{ selected.account }}</p>
-          <template v-if="confirm === 'ban'">
+          <template v-if="confirm === 'ban' || confirm === 'banReport'">
             <label
               >封禁时长<select v-model="duration" @change="permanent = false">
                 <option v-for="(m, i) in [60, 1440, 4320, 10080, 43200, -1, 0]" :value="m" :key="m">
@@ -839,6 +925,7 @@ onUnmounted(() => {
           <p v-if="confirm === 'resetPassword'" class="alert">
             确认将该账号的密码恢复为 <strong>123456</strong>？旧密码和登录凭证将失效。请核实用户身份，并提醒用户登录后立即改密。
           </p>
+          <p v-else-if="confirm === 'dismissReport'">仅关闭本条举报，保留账号原有状态和登录会话。</p>
           <p v-else>
             {{
               confirm === 'unban'
@@ -849,7 +936,7 @@ onUnmounted(() => {
           <div v-if="error" class="alert">{{ error }}</div>
           <footer>
             <button type="button" @click="close" :disabled="saving">取消</button
-            ><button :class="confirm === 'unban' ? 'primary' : 'danger'" :disabled="saving">
+            ><button :class="confirm === 'unban' || confirm === 'dismissReport' ? 'primary' : 'danger'" :disabled="saving">
               确认{{ labels[confirm] }}
             </button>
           </footer>

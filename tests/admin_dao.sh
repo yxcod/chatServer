@@ -19,7 +19,9 @@ INSERT INTO login(id,userAccount,isBan,sessionVersion) VALUES(1,'fixture',0,5),(
 INSERT INTO userinfo VALUES(9,'fixture','Example','region','signature',1700000000000);
 SQL
 db "$schema" < sql/admin_phase1.sql
+db "$schema" < sql/user_report.sql
 db "$schema" < sql/admin_phase1.sql
+db "$schema" < sql/user_report.sql
 db "$schema" < sql/admin_safety.sql
 db "$schema" <<'SQL'
 CREATE TABLE chatrecord (id INT PRIMARY KEY);
@@ -196,6 +198,48 @@ int main(){
     table=0;
     try {AdminDao::clearChatBatch(table);} catch(...) {rejected=true;}
     assert(rejected);
+
+    stmt->execute("INSERT INTO login(id,userAccount,isBan,sessionVersion) VALUES(4,'reporter',0,2),(5,'subject',0,9)");
+    auto submit=[&](std::string target) {
+        return AdminDao::submitReport("reporter",target,"骚扰辱骂","说明 <img> 📨",now);
+    };
+    assert(submit("REPORTER")==ReportResult::unavailable);
+    assert(submit("missing")==ReportResult::unavailable);
+    assert(submit("closed")==ReportResult::unavailable);
+    assert(submit("subject")==ReportResult::accepted);
+    assert(submit("Subject")==ReportResult::duplicate);
+    assert(AdminDao::pendingReports()==1);
+    auto r=AdminDao::reports(false,0).rows.at(0);
+    assert(r.reporter=="reporter" && r.target=="subject" && r.targetId=="5");
+    assert(r.description=="说明 <img> 📨" && r.category=="骚扰辱骂" && r.created==now);
+    AdminEventModel dismiss{"","dismissReport","test","","insufficient",now+10};
+    assert(AdminDao::change("4","2",dismiss,r.id).empty());
+    assert(AdminDao::change("5","8",dismiss,r.id).empty());
+    assert(AdminDao::change("5","9",dismiss,r.id)=="subject");
+    assert(AdminDao::change("5","9",dismiss,r.id).empty());
+    assert(AdminDao::pendingReports()==0);
+    assert(AdminDao::reports(true,0).rows.at(0).decision=="dismiss");
+    assert(submit("subject")==ReportResult::accepted);
+    r=AdminDao::reports(false,0).rows.at(0);
+    rejected=false;
+    ban.otpStep=1234; // deliberately fail audit after updating the report and account
+    try { AdminDao::change("5","9",ban,r.id); } catch(...) {rejected=true;}
+    assert(rejected && AdminDao::pendingReports()==1);
+    ban.otpStep=0;
+    ban.expires=now+60000;
+    assert(AdminDao::change("5","9",ban,r.id)=="subject");
+    assert(AdminDao::pendingReports()==0);
+    const auto history=AdminDao::reports(true,0);
+    assert(history.total==2 && history.rows.back().decision=="ban" && history.rows.back().expires==ban.expires);
+    const auto subject=AdminDao::users("",-1,0,"5",nullptr).rows.at(0);
+    assert(subject.state==1 && subject.version=="10" && subject.ban.expires==ban.expires);
+    assert(AdminDao::events("penalty","subject",0).total==1);
+    assert(AdminDao::events("audit","subject",0).total==2);
+    for(int i=2;i<20;i++) {
+        assert(submit("subject")==ReportResult::accepted);
+        assert(AdminDao::change("5","10",dismiss,AdminDao::reports(false,0).rows.at(0).id)=="subject");
+    }
+    assert(submit("subject")==ReportResult::limited);
 }
 CPP
 ${CXX:-c++} -std=c++17 -I"$JDBC_PREFIX/include" -L"$JDBC_PREFIX/lib64" -L"$JDBC_PREFIX/lib" \

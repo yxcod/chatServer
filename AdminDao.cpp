@@ -230,7 +230,58 @@ Page<AdminEventModel> AdminDao::events(const std::string &scope, const std::stri
     return out;
 }
 
-std::string AdminDao::change(const std::string &id, const std::string &version, AdminEventModel e)
+ReportResult AdminDao::submitReport(const std::string &actor, const std::string &target,
+                                    const std::string &category, const std::string &description, Millis now)
+{
+    auto db = DatabaseConnectionPool::instance().acquire();
+    db->setAutoCommit(false);
+    // Serialize submissions by this account before the first snapshot read.
+    std::string sender, subject;
+    read(*db, "SELECT CAST(id AS CHAR) FROM login WHERE userAccount=? AND isBan=0 FOR UPDATE",
+         {actor}, [&](Row &r) { sender = r.getString(1); });
+    if (sender.empty()) return ReportResult::unavailable;
+    read(*db, "SELECT CAST(id AS CHAR) FROM login WHERE userAccount=? AND isBan IN (0,1)",
+         {target}, [&](Row &r) { subject = r.getString(1); });
+    if (subject.empty() || subject == sender) return ReportResult::unavailable;
+    if (countRows(*db, "FROM user_report WHERE reporter_id=? AND target_id=? AND reviewed_ms=0",
+                  {sender, subject})) return ReportResult::duplicate;
+    if (countRows(*db, "FROM user_report WHERE reporter_id=? AND created_ms>=?",
+                  {sender, std::to_string(now - day)}) >= 20) return ReportResult::limited;
+    write(*db, "INSERT INTO user_report(reporter_id,target_id,category,description,created_ms)"
+               " VALUES(?,?,?,?,?)", {sender, subject, category, description, std::to_string(now)});
+    db->commit();
+    return ReportResult::accepted;
+}
+
+int AdminDao::pendingReports()
+{
+    auto db = DatabaseConnectionPool::instance().acquire();
+    return countRows(*db, "FROM user_report WHERE reviewed_ms=0", {});
+}
+
+Page<UserReportModel> AdminDao::reports(bool reviewed, int offset)
+{
+    auto db = DatabaseConnectionPool::instance().acquire();
+    Page<UserReportModel> page;
+    const std::string where = reviewed ? " WHERE r.reviewed_ms>0" : " WHERE r.reviewed_ms=0";
+    page.total = countRows(*db, "FROM user_report r" + where, {});
+    read(*db, "SELECT CAST(r.id AS CHAR),CAST(r.reporter_id AS CHAR),CAST(r.target_id AS CHAR),"
+              "r.category,r.description,r.decision,r.reviewer,r.reason,r.created_ms,r.reviewed_ms,"
+              "r.expires_ms,COALESCE(a.userAccount,''),COALESCE(b.userAccount,'') FROM user_report r"
+              " LEFT JOIN login a ON a.id=r.reporter_id LEFT JOIN login b ON b.id=r.target_id" + where +
+              " ORDER BY r.reviewed_ms DESC,r.id DESC LIMIT 20 OFFSET " + std::to_string(offset),
+         {}, [&](Row &r) {
+             page.rows.push_back({r.getString(1).asStdString(), r.getString(2).asStdString(),
+                r.getString(3).asStdString(), r.getString(4).asStdString(), r.getString(5).asStdString(),
+                r.getString(6).asStdString(), r.getString(7).asStdString(), r.getString(8).asStdString(),
+                r.getUInt64(9), r.getUInt64(10), r.getUInt64(11),
+                r.getString(12).asStdString(), r.getString(13).asStdString()});
+         });
+    return page;
+}
+
+std::string AdminDao::change(const std::string &id, const std::string &version, AdminEventModel e,
+                             const std::string &reportId)
 {
     auto db = DatabaseConnectionPool::instance().acquire();
     db->setAutoCommit(false); // PooledConnection rolls back on every early exit.
@@ -244,6 +295,21 @@ std::string AdminDao::change(const std::string &id, const std::string &version, 
              state = r.getInt(2);
              current = r.getString(3);
          });
+    if (!reportId.empty())
+    {
+        if ((e.kind != "ban" && e.kind != "dismissReport") || state < 0 || current != version ||
+            write(*db, "UPDATE user_report SET decision=?,reviewer=?,reason=?,reviewed_ms=?,expires_ms=?"
+                       " WHERE id=CAST(? AS UNSIGNED) AND target_id=CAST(? AS UNSIGNED) AND reviewed_ms=0",
+                  {e.kind == "ban" ? "ban" : "dismiss", e.actor, e.reason, std::to_string(e.at),
+                   std::to_string(e.expires), reportId, id}) != 1)
+            return {};
+        if (e.kind == "dismissReport")
+        {
+            appendEvent(*db, e);
+            db->commit();
+            return e.account;
+        }
+    }
     const bool automatic = e.kind == "expire";
     const bool release = e.kind == "unban" || automatic;
     if (state != (release ? 1 : 0) || (!automatic && version != current))

@@ -295,6 +295,54 @@ void maintenance()
         LOG_ERROR << "Admin maintenance failed; verify database migration";
     }
 }
+Value submitReport(const Value &q, const std::string &actor, Millis now)
+{
+    require(q.isObject() && !actor.empty() && q.size() == 3 && q["description"].isString());
+    const auto target = field(q, "target"), category = field(q, "category"), text = field(q, "description");
+    static const std::set<std::string> categories = {
+        "色情低俗", "欺诈骗钱", "骚扰辱骂", "违法违规", "冒充他人", "其他"
+    };
+    require(!target.empty() && target.size() <= 200 && target != actor && categories.count(category) &&
+            text.size() <= 800 && target.find(char(0)) == std::string::npos &&
+            text.find(char(0)) == std::string::npos);
+    const auto result = AdminDao::submitReport(actor, target, category, text, now);
+    Value out;
+    switch (result) {
+        case ReportResult::accepted: out["code"] = 100; break;
+        case ReportResult::duplicate: out["code"] = 409; break;
+        case ReportResult::limited: out["code"] = 429; break;
+        default: out["code"] = 404;
+    }
+    return out;
+}
+
+Value reportPage(bool reviewed, int offset)
+{
+    const auto page = AdminDao::reports(reviewed, offset);
+    Value out;
+    out["total"] = page.total;
+    out["reportCount"] = reviewed ? AdminDao::pendingReports() : page.total;
+    out["rows"] = Value(Json::arrayValue);
+    for (const auto &r : page.rows)
+    {
+        Value row;
+        row["id"] = r.id;
+        row["targetId"] = r.targetId;
+        row["target"] = r.target;
+        row["reporter"] = r.reporter;
+        row["category"] = r.category;
+        row["description"] = r.description;
+        row["created"] = Json::UInt64(r.created);
+        row["decision"] = r.decision;
+        row["reviewer"] = r.reviewer;
+        row["reason"] = r.reason;
+        row["reviewed"] = Json::UInt64(r.reviewed);
+        row["expires"] = Json::UInt64(r.expires);
+        out["rows"].append(row);
+    }
+    return out;
+}
+
 void handle(const Value &q, const std::string &cookie, const Callback &cb)
 {
     const auto now = nowMs();
@@ -376,6 +424,12 @@ void handle(const Value &q, const std::string &cookie, const Callback &cb)
     }
     if (action == "recovery" || action == "me" || action == "pulse" || action == "overview")
     {
+        // Keep the existing dashboard available during a staged database rollout.
+        try { out["reportCount"] = AdminDao::pendingReports(); }
+        catch (const sql::SQLException &error) {
+            if (error.getErrorCode() != 1146) throw;
+            out["reportCount"] = 0;
+        }
         const auto tick = PasswordRecovery::Clock::now();
         const auto records = PasswordRecovery::instance().list(tick);
         out["pendingCount"] = static_cast<int>(records.size());
@@ -397,7 +451,12 @@ void handle(const Value &q, const std::string &cookie, const Callback &cb)
             return reply(cb, 200, out);
         }
     }
-    if (action == "users" || action == "detail")
+    if (action == "reports")
+    {
+        require(q["reviewed"].isBool());
+        out = reportPage(q["reviewed"].asBool(), offset);
+    }
+    else if (action == "users" || action == "detail")
     {
         const bool detail = action == "detail";
         require(detail == !id.empty());
@@ -446,13 +505,18 @@ void handle(const Value &q, const std::string &cookie, const Callback &cb)
             throw 409;
         PasswordRecovery::instance().cancel(target);
     }
-    else if (action == "ban" || action == "unban" || action == "kick")
+    else if (action == "ban" || action == "unban" || action == "kick" ||
+             action == "banReport" || action == "dismissReport")
     {
         const auto reason = field(q, "reason"), version = field(q, "version");
         require(!id.empty() && !version.empty() && reason.size() <= 240 &&
                 reason.find_first_not_of(" \n\r\t") != std::string::npos);
+        const bool reviewing = action == "banReport" || action == "dismissReport";
+        const auto reportId = field(q, "reportId");
+        require(reviewing ? access_policy::positiveId(reportId) != 0 : !q.isMember("reportId"));
+        const std::string kind = action == "banReport" ? "ban" : action;
         Millis until = 0;
-        if (action == "ban")
+        if (kind == "ban")
         {
             require(q["minutes"].isInt());
             int duration = q["minutes"].asInt();
@@ -460,11 +524,11 @@ void handle(const Value &q, const std::string &cookie, const Callback &cb)
             if (duration)
                 until = now + Millis(duration) * 60000;
         }
-        const auto target = AdminDao::change(id, version, {"", action, owner, "", reason, now, until});
+        const auto target = AdminDao::change(id, version, {"", kind, owner, "", reason, now, until}, reportId);
         if (target.empty())
             throw 409;
-        if (action == "ban") PasswordRecovery::instance().cancel(target);
-        if (action != "unban")
+        if (kind == "ban") PasswordRecovery::instance().cancel(target);
+        if (kind == "ban" || kind == "kick")
             ChatWSServer::revokeAccount(target);
     }
     else if (action == "overview" || action == "pulse")
@@ -608,6 +672,21 @@ void install()
     if (safety.phase != 0) safetyGate.close();
     publishSafety();
     using namespace drogon;
+    app().registerHandler("/api/report/submit", [](const HttpRequestPtr &req, Callback &&cb) {
+        Value data;
+        try {
+            require(req->body().size() <= 4096);
+            const auto body = req->getJsonObject();
+            require(body != nullptr);
+            data = submitReport(*body, req->attributes()->get<std::string>("verified-actor"), nowMs());
+        } catch (int) {
+            data["code"] = 400;
+        } catch (...) {
+            LOG_ERROR << "Cannot store user report; check user_report migration";
+            data["code"] = 503;
+        }
+        reply(cb, 200, data);
+    }, {Post});
     app().registerHandler("/api/safety/status", [](const HttpRequestPtr &, Callback &&cb) {
         reply(cb, 200, statusSnapshot());
     }, {Post});

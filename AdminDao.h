@@ -6,6 +6,10 @@ namespace consoleapp
 {
 struct AdminDao
 {
+    static ReportResult submitReport(const std::string &actor, const std::string &target,
+                                     const std::string &category, const std::string &description, Millis now);
+    static Page<UserReportModel> reports(bool reviewed, int offset);
+    static int pendingReports();
     static AdminSafetyModel safety();
     static bool transition(const AdminSafetyModel &before, const AdminSafetyModel &after, AdminEventModel event);
     static bool clearChatBatch(unsigned &table);
@@ -14,7 +18,8 @@ struct AdminDao
     static Page<AdminEventModel> events(const std::string &scope, const std::string &account, int offset);
     static Overview overview(Millis today, Millis now);
     static void event(const AdminEventModel &);
-    static std::string change(const std::string &id, const std::string &version, AdminEventModel e);
+    static std::string change(const std::string &id, const std::string &version, AdminEventModel e,
+                              const std::string &reportId = {});
     static bool resetPassword(const std::string &id, const std::string &version, AdminEventModel event,
                               const std::string &digest, const std::string &salt,
                               const std::function<bool(const std::string &)> &reserveOffline);

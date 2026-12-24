@@ -5,6 +5,8 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cat > "$tmp/test.cpp" <<'CPP'
 #include "AccessPolicy.h"
+#include "AdminModel.h"
+#include <set>
 #include <cassert>
 #include <optional>
 #include <memory>
@@ -31,11 +33,35 @@ struct GroupMemberDao {
 bool allowMedia(const drogon::HttpRequestPtr&,string actor,string owner,string name,int type) {
     return actor=="member" && owner=="author" && name=="photo.jpg" && type==2;
 }
+using namespace consoleapp;
+using Value = Json::Value;
+struct AdminDao {
+    static ReportResult submitReport(string actor,string target,string category,string text,Millis now) {
+        assert(actor=="sender" && target=="target" && category=="冒充他人" && text=="details" && now==123);
+        return ReportResult::accepted;
+    }
+};
 CPP
+sed -n '/^std::string field(/,/^}/p; /^void require(/,/^}/p; /^Value submitReport(/,/^}/p' AdminService.cpp >> "$tmp/test.cpp"
 sed -n '/^bool allowRequest(/,/^}/p' AdminService.cpp >> "$tmp/test.cpp"
 cat >> "$tmp/test.cpp" <<'CPP'
 int main() {
     using namespace access_policy;
+    Value report;
+    report["target"]="target";
+    report["description"]="details";
+    report["category"]="冒充他人";
+    assert(submitReport(report,"sender",123)["code"].asInt()==100);
+    auto rejects=[&](Value q,string actor="sender"){
+        try { submitReport(q,actor,123); } catch(int code) { return code==400; }
+        return false;
+    };
+    assert(rejects(report,"") && rejects(report,"target"));
+    report["reporter"]="forged"; assert(rejects(report));
+    report.removeMember("reporter");
+    report["description"]=string(801,'x'); assert(rejects(report));
+    report["description"]="details";
+    report["category"]="unknown"; assert(rejects(report));
     assert(anonymous("/api/user/login") && !anonymous("/api/user/userInfo"));
     assert(!anonymous("/api/user/passwordModify") && !protectedRoute("/api/bigFile/download"));
     assert(!protectedRoute("/api/unknown") && !protectedRoute("/api/admin/v1"));
@@ -52,6 +78,8 @@ int main() {
         body["userName"]="member";
         assert(allowRequest(req,"member") && !allowRequest(req,"other") && !allowRequest(req,""));
     }
+    req->route="/api/report/submit";
+    assert(!anonymous(req->route) && !allowRequest(req,"") && allowRequest(req,"member"));
     req->route="/api/friend/friendApply";
     body["fromUserId"]="author";
     assert(!allowRequest(req,"member") && allowRequest(req,"author"));
