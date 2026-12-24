@@ -72,6 +72,19 @@ AccountDeletionResult AccountDeletionDao::deleteAccount(
             return AccountDeletionResult::AccountUnavailable;
         }
 
+        // The login row above serializes this check with sends, credits and claims.
+        std::unique_ptr<sql::PreparedStatement> points(connection->prepareStatement(
+            "SELECT 1 FROM login l WHERE l.userAccount=? AND (EXISTS "
+            "(SELECT 1 FROM point_wallet WHERE owner_id=l.id AND balance>0 FOR UPDATE) OR EXISTS "
+            "(SELECT 1 FROM point_gift WHERE sender=l.id AND state='open' FOR UPDATE)) FOR UPDATE"));
+        points->setString(1,userName);
+        std::unique_ptr<sql::ResultSet> funds(points->executeQuery());
+        if (funds->next()) {
+            connection->rollback();
+            connection->setAutoCommit(true);
+            return AccountDeletionResult::HasPoints;
+        }
+
         // Keep historical chat rows for the other participant, but remove
         // identifying profile fields and all future social visibility.
         std::unique_ptr<sql::PreparedStatement> profileStatement(

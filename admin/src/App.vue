@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Points from './Points.vue'
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import {
   Bell,
@@ -832,7 +833,7 @@ onUnmounted(() => {
           </div>
           <div class="tabs">
             <button
-              v-for="(label, key) in { profile: '账号资料', history: '处罚历史', logins: '登录记录' }"
+              v-for="(label, key) in { profile: '账号资料', points:'积分管理', history: '处罚历史', logins: '登录记录' }"
               :key="key"
               :class="{ on: tab === key }"
               @click="tab = key"
@@ -863,6 +864,7 @@ onUnmounted(() => {
             <dt>所在群聊</dt>
             <dd>{{ selected.groups }}</dd>
           </dl>
+          <Points v-else-if="tab === 'points'" :key="selected.id" :user="selected" @failed="fail" />
           <template v-else-if="detail">
             <div
               v-for="e in (tab === 'history' ? detail.history : detail.logins).rows"

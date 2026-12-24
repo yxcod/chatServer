@@ -1,0 +1,341 @@
+#include "PointsDao.h"
+#include "DatabaseConnectionPool.h"
+#include "AccessPolicy.h"
+#include <jdbc/cppconn/prepared_statement.h>
+#include <jdbc/cppconn/resultset.h>
+#include <algorithm>
+#include <random>
+#include <stdexcept>
+#include <charconv>
+
+namespace points {
+namespace {
+using Db = sql::Connection;
+using Row = sql::ResultSet;
+using Args = std::vector<string>;
+using std::to_string;
+auto prepare(Db& db, const string& query, const Args& args) {
+    std::unique_ptr<sql::PreparedStatement> cmd(db.prepareStatement(query));
+    unsigned i = 0;
+    for (auto& a : args) cmd->setString(++i, a);
+    return cmd;
+}
+template<class F> void read(Db& db, const string& query, const Args& args, F consume) {
+    auto cmd = prepare(db,query,args);
+    std::unique_ptr<Row> rows(cmd->executeQuery());
+    while (rows->next()) consume(*rows);
+}
+string col(Row& r, int i) { return r.getString(i).asStdString(); }
+string one(Db& db, const string& query, const Args& args = {}) {
+    string value;
+    read(db,query,args,[&](Row& r){ value=col(r,1); });
+    return value;
+}
+int write(Db& db, const string& query, const Args& args) {
+    return prepare(db,query,args)->executeUpdate();
+}
+Number clockMs(Db& db) {
+    return std::stoll(one(db,"SELECT CAST(UNIX_TIMESTAMP(NOW(3))*1000 AS SIGNED)"));
+}
+void check(bool ok, int code=403) { if (!ok) throw code; }
+
+// Every credit/debit uses the same locked wallet and immutable entry in one transaction.
+void post(Db& db, const string& owner, const string& kind, int delta,
+          const string& gift, const string& key, const string& note, Number now) {
+    write(db,"INSERT INTO point_wallet(owner_id) VALUES(?) ON DUPLICATE KEY UPDATE balance=balance",{owner});
+    check(write(db,"UPDATE point_wallet SET balance=balance+CAST(? AS SIGNED) "
+                   "WHERE owner_id=? AND balance+CAST(? AS SIGNED)>=0",
+                {to_string(delta),owner,to_string(delta)})==1,422);
+    check(write(db,"INSERT INTO point_entry(owner_id,kind,delta,balance_after,gift_id,request_key,note,created_ms) "
+                   "SELECT owner_id,?,?,balance,NULLIF(?,''),NULLIF(?,''),?,? FROM point_wallet WHERE owner_id=?",
+                {kind,to_string(delta),gift,key,note,to_string(now),owner})==1,500);
+}
+PointGiftModel loadGift(Db& db, const string& id, bool lock) {
+    PointGiftModel g;
+    read(db,string("SELECT id,sender,recipient,group_id,mode,total,remaining,shares,available,state,note,"
+                   "created_ms,expires_ms,message_id FROM point_gift WHERE id=?")+(lock?" FOR UPDATE":""),
+         {id},[&](Row& r){
+        g.id=col(r,1); g.sender=col(r,2); g.recipient=col(r,3); g.group=col(r,4);
+        g.mode=col(r,5); g.total=r.getInt(6); g.remaining=r.getInt(7); g.shares=r.getInt(8);
+        g.available=r.getInt(9); g.state=col(r,10); g.note=col(r,11);
+        g.created=r.getInt64(12); g.expires=r.getInt64(13); g.messageId=r.getInt64(14);
+    });
+    check(g.id==id && !id.empty(),404);
+    return g;
+}
+void refund(Db& db, PointGiftModel& g, Number now, const string& state) {
+    check(write(db,"UPDATE point_gift SET remaining=0,available=0,state=? WHERE id=? AND state='open'",
+                {state,g.id})==1,409);
+    post(db,g.sender,"refund",g.remaining,g.id,"",g.note,now);
+    g.state=state;
+    g.remaining=g.available=0;
+}
+string sessionId(string a, string b) {
+    auto numeric=[](const string& text, Number& value){
+        const auto end=text.data()+text.size();
+        const auto result=std::from_chars(text.data(),end,value);
+        return result.ec==std::errc{} && result.ptr==end;
+    };
+    Number x=0,y=0;
+    if ((numeric(a,x) && numeric(b,y)) ? x<=y : a<b) std::swap(a,b);
+    return a+"_"+b;
+}
+string cardText(const PointGiftModel& g) {
+    if (g.mode=="direct") return u8"[积分赠礼] #"+g.id+" "+to_string(g.total);
+    return u8"[积分福袋] #"+g.id+" "+to_string(g.shares)+(g.mode=="equal"?" equal":" random");
+}
+void storeMessage(Db& db, PointGiftModel& g) {
+    g.content=cardText(g);
+    const auto& a=g.senderName;
+    const auto& b=g.targetName;
+    const auto at=to_string(g.created);
+    if (g.mode=="direct") {
+        g.session=sessionId(a,b);
+        g.audience={b};
+        // Separate from millisecond client IDs. The record primary key stays auto-increment.
+        g.messageId=4000000000000000LL+std::stoll(g.id);
+        const auto mid=to_string(g.messageId);
+        write(db,"INSERT INTO chatrecord(msgId,sendUserId,receiveType,receiveId,msgType,msgContent,"
+                 "msgStatus,sendTime,readTime,extendInfo,sessionId) VALUES(?,?,1,?,1,?,1,?,0,'{}',?)",
+              {mid,a,b,g.content,at,g.session});
+        write(db,"INSERT INTO conversations(convId,convType,user1Id,user2Id,groupId,lastMsg,lastMsgId,"
+                 "lastSenderId,user1UnreadCount,user2UnreadCount,updateTime,user2isValid,user1isVaild) "
+                 "VALUES(?,1,?,?,'',?,?,?,0,1,?,1,1) ON DUPLICATE KEY UPDATE lastMsg=VALUES(lastMsg),"
+                 "lastMsgId=VALUES(lastMsgId),lastSenderId=VALUES(lastSenderId),updateTime=VALUES(updateTime),"
+                 "user1UnreadCount=user1UnreadCount+IF(user1Id=?,1,0),"
+                 "user2UnreadCount=user2UnreadCount+IF(user2Id=?,1,0),user2isValid=1,user1isVaild=1",
+              {g.session,a,b,u8"[积分赠礼]",mid,a,at,b,b});
+        bool matched=false;
+        read(db,"SELECT user1Id,user2Id FROM conversations WHERE convId=? FOR UPDATE",{g.session},
+             [&](Row& r){matched=access_policy::pairMatches(col(r,1),col(r,2),a,b);});
+        check(matched);
+    } else {
+        g.session=g.group;
+        write(db,"INSERT INTO groupMessage(groupId,senderId,msgType,msgContent,extendInfo,fileSize,sendTime,isDeleted,isRead)"
+                 " VALUES(?,?,1,?,'{}',0,?,0,0)",{g.group,a,g.content,at});
+        const auto mid=one(db,"SELECT LAST_INSERT_ID()");
+        g.messageId=std::stoll(mid);
+        string valid=a;
+        for (const auto& user:g.audience) valid+="_"+user;
+        write(db,"INSERT INTO groupMsgRead(msgId,userId,readTime) SELECT ?,userId,0 FROM groupMember "
+                 "WHERE groupId=? AND isQuit=0 AND userId<>?",{mid,g.group,a});
+        write(db,"INSERT INTO groupConversations(groupId,updateTime,lastSenderId,lastMsg,validList,msgType) "
+                 "VALUES(?,?,?,?,?,0) ON DUPLICATE KEY UPDATE updateTime=VALUES(updateTime),"
+                 "lastSenderId=VALUES(lastSenderId),lastMsg=VALUES(lastMsg),validList=VALUES(validList),msgType=0",
+              {g.group,at,a,u8"[积分福袋]",valid});
+    }
+    write(db,"UPDATE point_gift SET message_id=? WHERE id=?",{to_string(g.messageId),g.id});
+}
+void send(Db& db, const Command& c, Result& out, const string& targetId) {
+    auto& g=out.gift;
+    g.sender=out.wallet.owner; g.senderName=c.actor;
+    g.mode=c.mode; g.targetName=c.target; g.note=c.note;
+    g.group="0"; g.recipient="0";
+    if (c.mode=="direct") {
+        check(!targetId.empty() && g.sender!=targetId);
+        g.recipient=targetId;
+        const Args args{c.actor,c.target,c.target,c.actor};
+        check(!one(db,"SELECT 1 FROM friendrelation WHERE status=1 AND ((fromUserId=? AND toUserId=?) "
+                      "OR (fromUserId=? AND toUserId=?)) LIMIT 1 FOR SHARE",args).empty());
+        check(one(db,"SELECT 1 FROM userBlock WHERE (blockerUserName=? AND blockedUserName=?) OR "
+                     "(blockerUserName=? AND blockedUserName=?) LIMIT 1 FOR SHARE",args).empty());
+    } else {
+        g.group=c.target;
+        bool active=false;
+        read(db,"SELECT m.userId,m.isMuted FROM groupMember m JOIN groupChat g ON m.groupId=g.groupId "
+                "WHERE m.groupId=? AND g.isActive=1 AND m.isQuit=0 FOR SHARE",{g.group},[&](Row& r){
+            auto name=col(r,1);
+            if (name==c.actor) active=r.getInt(2)==0;
+            else g.audience.push_back(name);
+        });
+        check(active);
+        check(g.audience.size()>=static_cast<size_t>(c.shares),412);
+    }
+    g.created=clockMs(db); g.expires=g.created+86400000;
+    g.shares=g.available=c.shares; g.total=g.remaining=c.amount; g.state="open";
+    write(db,"INSERT INTO point_gift(sender,recipient,group_id,mode,total,remaining,shares,available,state,note,"
+             "created_ms,expires_ms) VALUES(?,?,?,?,?,?,?,?,'open',?,?,?)",
+          {g.sender,g.recipient,g.group,g.mode,to_string(c.amount),to_string(c.amount),
+           to_string(c.shares),to_string(c.shares),c.note,to_string(g.created),to_string(g.expires)});
+    g.id=one(db,"SELECT LAST_INSERT_ID()");
+    post(db,g.sender,"send",-c.amount,g.id,c.key,c.note,g.created);
+    storeMessage(db,g);
+    out.publish=true;
+}
+
+// Lock login rows in primary key order before any gift/wallet locks. This also
+// serializes deletion, double taps and different operations on the same balance.
+string resolve(Db& db, const Command& c, Result& out, string& account) {
+    const bool admin=!c.admin.empty();
+    const bool direct=c.op=="send" && c.mode=="direct";
+    string targetId;
+    string query="SELECT id,userAccount,isBan FROM login WHERE ";
+    Args args;
+    if (admin) { query+="id=CAST(? AS UNSIGNED)"; args={c.owner}; }
+    else { query+="userAccount IN (?,?)"; args={c.actor,direct?c.target:c.actor}; }
+    query+=" ORDER BY id";
+    if (c.op!="list" && c.op!="balance") query+=" FOR UPDATE";
+    read(db,query,args,[&](Row& r){
+        const auto name=col(r,2);
+        check(admin ? (c.op=="list" || r.getInt(3)!=2) : r.getInt(3)==0);
+        if (admin || name==c.actor) {
+            account=name;
+            out.wallet.owner=col(r,1);
+        } else if (direct && name==c.target) targetId=col(r,1);
+    });
+    check(!out.wallet.owner.empty());
+    return targetId;
+}
+void history(Db& db, const Command& c, Result& out) {
+    auto owner=out.wallet.owner;
+    auto balance=one(db,"SELECT balance FROM point_wallet WHERE owner_id=?",{owner});
+    out.wallet.balance=balance.empty()?0:std::stoll(balance);
+    if (c.op=="balance") return;
+    out.pending=std::stoll(one(db,"SELECT COALESCE(SUM(remaining),0) FROM point_gift "
+        "WHERE recipient=? AND state='open' AND expires_ms>?",{owner,to_string(clockMs(db))}));
+    if (c.filter=="pending") {
+        Args args{owner,to_string(clockMs(db))};
+        if (!c.before.empty()) args.push_back(c.before);
+        read(db,string("SELECT g.id,g.total,g.note,g.created_ms,COALESCE(NULLIF(u.nickName,''),l.userAccount)"
+             " FROM point_gift g JOIN login l ON l.id=g.sender LEFT JOIN userinfo u ON u.userName=l.userAccount"
+             " WHERE g.recipient=? AND g.state='open' AND g.expires_ms>?")+
+             (c.before.empty()?"":" AND g.id<CAST(? AS UNSIGNED)")+" ORDER BY g.id DESC LIMIT 21",args,
+             [&](Row& r){
+                 PointEntryModel e;
+                 e.owner=owner; e.id=e.gift=col(r,1); e.kind="pending"; e.delta=r.getInt(2);
+                 e.note=col(r,3); e.created=r.getInt64(4); e.peer=col(r,5); e.state="open"; e.mode="direct";
+                 out.entries.push_back(e);
+             });
+        return;
+    }
+    string where=" WHERE e.owner_id=?";
+    Args args{owner};
+    if (!c.before.empty()) { where+=" AND e.id<CAST(? AS UNSIGNED)"; args.push_back(c.before); }
+    if (c.filter=="in") where+=" AND e.delta>0";
+    if (c.filter=="out") where+=" AND e.delta<0";
+    read(db,"SELECT e.id,e.kind,e.delta,e.balance_after,e.gift_id,e.note,e.created_ms,g.state,g.mode,"
+            "COALESCE(NULLIF(u.nickName,''),l.userAccount,''),gc.groupName FROM point_entry e "
+            "LEFT JOIN point_gift g ON g.id=e.gift_id "
+            "LEFT JOIN groupChat gc ON gc.groupId=g.group_id "
+            "LEFT JOIN login l ON l.id=IF(e.kind='claim',g.sender,g.recipient) "
+            "LEFT JOIN userinfo u ON u.userName=l.userAccount"+where+" ORDER BY e.id DESC LIMIT 21",args,
+         [&](Row& r){
+        PointEntryModel e;
+        e.owner=owner; e.id=col(r,1); e.kind=col(r,2); e.delta=r.getInt(3);
+        e.after=r.getInt64(4); e.gift=col(r,5); e.note=col(r,6); e.created=r.getInt64(7);
+        e.state=col(r,8); e.mode=col(r,9); e.peer=col(r,10); e.groupName=col(r,11);
+        out.entries.push_back(e);
+    });
+}
+void act(Db& db, const Command& c, Result& out) {
+    auto& g=out.gift;
+    const auto& owner=out.wallet.owner;
+    g=loadGift(db,c.gift,true);
+    bool direct=g.mode=="direct";
+    bool sender=owner==g.sender;
+    const auto previous=one(db,"SELECT delta FROM point_entry WHERE gift_id=? AND owner_id=? AND kind='claim' FOR UPDATE",
+                            {g.id,owner});
+    out.mine=previous.empty()?0:std::stoi(previous);
+    if (!sender && !out.mine) {
+        if (direct) check(owner==g.recipient);
+        else check(!one(db,"SELECT 1 FROM groupMember m JOIN groupChat g ON g.groupId=m.groupId "
+                     "WHERE m.groupId=? AND m.userId=? AND m.isQuit=0 AND g.isActive=1 AND m.joinTime<=? FOR SHARE",
+                     {g.group,c.actor,to_string(g.created)}).empty());
+    }
+    g.senderName=one(db,"SELECT userAccount FROM login WHERE id=?",{g.sender});
+    // Only the sender receives the receipt list. Do not return other
+    // members' balances, account identifiers or comments with these rows.
+    if (sender && c.op=="detail") {
+        read(db,"SELECT e.kind,e.delta,e.created_ms,COALESCE(NULLIF(u.nickName,''),'') "
+                "FROM point_entry e LEFT JOIN login l ON l.id=e.owner_id "
+                "LEFT JOIN userinfo u ON u.userName=l.userAccount WHERE e.gift_id=? "
+                "AND e.kind IN ('claim','refund') ORDER BY e.id DESC LIMIT 201",{g.id},[&](Row& r){
+            PointEntryModel receipt;
+            receipt.kind=col(r,1); receipt.delta=r.getInt(2); receipt.created=r.getInt64(3);
+            receipt.peer=col(r,4);
+            out.entries.push_back(receipt);
+        });
+    }
+    if (c.op=="return") check(direct && !sender);
+    if (c.op=="claim") check(!sender);
+    if (g.state!="open") return;
+    const auto now=clockMs(db);
+    if (now>=g.expires || c.op=="return") {
+        refund(db,g,now,now>=g.expires?"expired":"returned");
+        return;
+    }
+    if (sender || out.mine) return;
+    if (c.op=="detail") { out.canClaim=true; return; }
+    check(c.op=="claim");
+    int delta=g.remaining/g.available;
+    if (g.mode=="random" && g.available>1) {
+        const int ceiling=(std::min)(g.remaining-g.available+1,2*g.remaining/g.available);
+        std::random_device entropy;
+        delta=std::uniform_int_distribution<int>(1,ceiling)(entropy);
+    }
+    g.remaining-=delta;
+    if (--g.available==0) g.state="done";
+    check(write(db,"UPDATE point_gift SET remaining=?,available=?,state=? WHERE id=? AND state='open'",
+        {to_string(g.remaining),to_string(g.available),g.state,g.id})==1,409);
+    post(db,owner,"claim",delta,g.id,"",g.note,now);
+    out.mine=delta;
+}
+} // namespace
+
+Result PointsDao::execute(const Command& c) {
+    auto conn=DatabaseConnectionPool::instance().acquire();
+    auto& db=*conn;
+    db.setAutoCommit(false);
+    Result out;
+    string account;
+    const auto targetId=resolve(db,c,out,account);
+    const auto& owner=out.wallet.owner;
+    if (c.op=="list" || c.op=="balance") history(db,c,out);
+    else if (c.op=="send" || c.op=="grant" || c.op=="deduct") {
+        const int delta=c.op=="grant"?c.amount:-c.amount;
+        bool replay=false;
+        string prior;
+        read(db,"SELECT kind,delta,note,gift_id FROM point_entry WHERE owner_id=? AND request_key=? FOR UPDATE",
+             {owner,c.key},[&](Row& r){
+            replay=true;
+            check(col(r,1)==c.op && r.getInt(2)==delta && col(r,3)==c.note,409);
+            prior=col(r,4);
+        });
+        if (c.op=="send") {
+            if (!replay) send(db,c,out,targetId);
+            else {
+                auto& g=out.gift;
+                g=loadGift(db,prior,false);
+                check(g.mode==c.mode && g.shares==c.shares &&
+                      (c.mode=="direct"?g.recipient==targetId:g.group==c.target),409);
+                g.senderName=c.actor;
+                g.targetName=c.target;
+                g.session=c.mode=="direct"?sessionId(c.actor,c.target):g.group;
+                g.content=cardText(g);
+            }
+        } else if (!replay) {
+            check(!c.admin.empty());
+            const auto now=clockMs(db);
+            post(db,owner,c.op,delta,"",c.key,c.note,now);
+            write(db,"INSERT INTO admin_event(at_ms,kind,actor,account,reason) VALUES(?,?,?,?,?)",
+                {to_string(now),c.op,c.admin,account,to_string(delta)+" "+c.note});
+        }
+    } else act(db,c,out);
+    db.commit();
+    return out;
+}
+void PointsDao::expire() {
+    auto db=DatabaseConnectionPool::instance().acquire();
+    db->setAutoCommit(false);
+    // Bound each transaction and permit more than one server instance.
+    for (int i=0;i<50;i++) {
+        auto now=clockMs(*db);
+        auto id=one(*db,"SELECT id FROM point_gift WHERE state='open' AND expires_ms<=? "
+                        "ORDER BY expires_ms LIMIT 1 FOR UPDATE SKIP LOCKED",{to_string(now)});
+        if (id.empty()) { db->commit(); break; }
+        auto g=loadGift(*db,id,true);
+        refund(*db,g,now,"expired");
+        db->commit();
+    }
+}
+}

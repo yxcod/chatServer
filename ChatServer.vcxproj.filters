@@ -46,6 +46,9 @@
     <ClInclude Include="AdminModel.h">
       <Filter>源文件</Filter>
     </ClInclude>
+    <ClInclude Include="PointsModel.h">
+      <Filter>源文件</Filter>
+    </ClInclude>
     <ClInclude Include="PasswordRecovery.h">
       <Filter>源文件</Filter>
     </ClInclude>
@@ -61,7 +64,13 @@
     <ClInclude Include="AdminDao.h">
       <Filter>源文件</Filter>
     </ClInclude>
+    <ClInclude Include="PointsDao.h">
+      <Filter>源文件</Filter>
+    </ClInclude>
     <ClInclude Include="AdminService.h">
+      <Filter>源文件</Filter>
+    </ClInclude>
+    <ClInclude Include="PointsService.h">
       <Filter>源文件</Filter>
     </ClInclude>
     <ClInclude Include="LoginDao.h">
@@ -254,7 +263,13 @@
     <ClCompile Include="AdminDao.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
+    <ClCompile Include="PointsDao.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
     <ClCompile Include="AdminService.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="PointsService.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="LoginDao.cpp">

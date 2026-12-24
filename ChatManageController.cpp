@@ -796,6 +796,28 @@ void ChatWSServer::notifyGroupSystemMessages(
     }
 }
 
+void ChatWSServer::publishPoints(const std::vector<std::string>& users, Json::Value message)
+{
+    const bool group = message["receiveType"].asInt()==2;
+    const auto sender = message["sendUserId"].asString();
+    const auto name = displayNameForUser(sender);
+    Json::Value extras;
+    extras["eventType"]=group?"groupMessage":"privateMessage";
+    extras["senderName"]=message["senderName"]=name;
+    extras["senderId"]=sender;
+    extras["sessionId"]=message["sessionId"];
+    extras["msgId"]=message["msgId"];
+    if (group) {
+        const int id=message["receiveId"].asInt();
+        extras["groupId"]=id;
+        extras["groupName"]=message["groupName"]=GroupChatDao().getGroupById(id).getGroupName();
+    }
+    sendToUsers(std::unordered_set<std::string>(users.begin(),users.end()),message);
+    const std::string preview=group?u8"[积分福袋]":u8"[积分赠礼]";
+    extras["preview"]=preview;
+    JPushService::pushToUsers(users,group?extras["groupName"].asString():name,preview,extras);
+}
+
 void ChatWSServer::notifyFriendRequestUpdated(
     const std::vector<std::string>& userIds,
     const Json::Value& request,
@@ -959,6 +981,12 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
     const std::string msgType = jsonMsg["type"].asString();
     if ((msgType == "chat" || msgType == "groupChat" || msgType == "gameRoom") &&
         !connectedUserName(conn).empty()) consoleapp::activity(identity->user);
+    if ((msgType == "chat" || msgType == "groupChat") && jsonMsg["msgContent"].isString()) {
+        const auto text=jsonMsg["msgContent"].asString();
+        if (text.rfind(u8"[积分赠礼] #",0)==0 || text.rfind(u8"[积分福袋] #",0)==0) {
+            jsonMsg["msgContent"]=" "+text;
+        }
+    }
     if (msgType == "gameGrant") {
         issueGrant(conn, jsonMsg);
         return;

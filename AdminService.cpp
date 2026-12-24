@@ -13,6 +13,8 @@
 #include "PasswordRecovery.h"
 #include "EncryptUtil.h"
 #include "AdminDao.h"
+#include "PointsDao.h"
+#include "PointsService.h"
 #include "ChatManageController.h"
 #include "Logger.h"
 #include <trantor/net/EventLoopThread.h>
@@ -451,6 +453,10 @@ void handle(const Value &q, const std::string &cookie, const Callback &cb)
             return reply(cb, 200, out);
         }
     }
+    if (action == "points") {
+        if (safety.phase != 0 && field(q,"op") != "list") throw 423;
+        return reply(cb,200,points::PointsService::handle(q,"",owner));
+    }
     if (action == "reports")
     {
         require(q["reviewed"].isBool());
@@ -672,6 +678,28 @@ void install()
     if (safety.phase != 0) safetyGate.close();
     publishSafety();
     using namespace drogon;
+    static trantor::EventLoopThread settlement;
+    settlement.run();
+    auto expirePoints = [] {
+        try { points::PointsDao::expire(); }
+        catch (...) { LOG_ERROR << "Points settlement failed; check points.sql"; }
+    };
+    settlement.getLoop()->queueInLoop(expirePoints);
+    settlement.getLoop()->runEvery(15.0,expirePoints);
+    app().registerHandler("/api/points", [](const HttpRequestPtr &req, Callback &&cb) {
+        Value data;
+        try {
+            require(req->body().size() <= 4096);
+            const auto body = req->getJsonObject();
+            require(body != nullptr);
+            data = points::PointsService::handle(*body,req->attributes()->get<std::string>("verified-actor"));
+        } catch (int status) { data["code"]=status; }
+        catch (...) {
+            LOG_ERROR << "Points operation failed";
+            data["code"]=503;
+        }
+        reply(cb,200,data);
+    }, {Post});
     app().registerHandler("/api/report/submit", [](const HttpRequestPtr &req, Callback &&cb) {
         Value data;
         try {

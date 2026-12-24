@@ -617,6 +617,7 @@ progress {
   font-size: 13px;
 }
 .tabs {
+  flex-wrap: wrap;
   border-bottom: 1px solid var(--border);
   margin: 22px 0;
   gap: 24px;
@@ -896,7 +897,7 @@ dd {
     padding: 18px;
   }
   .tabs {
-    gap: 18px;
+    gap: 10px;
   }
   h1 {
     font-size: 22px;

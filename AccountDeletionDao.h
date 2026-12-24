@@ -7,6 +7,7 @@ enum class AccountDeletionResult
 {
     Success,
     OwnsActiveGroup,
+    HasPoints,
     AccountUnavailable,
     Failed,
 };

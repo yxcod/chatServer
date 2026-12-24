@@ -1,0 +1,177 @@
+#!/bin/sh
+# Requires a disposable local MySQL 8 socket with passwordless test root.
+# This binary never links the production connection pool or application config.
+set -eu
+cd "$(dirname "$0")/.."
+: "${TEST_MYSQL_SOCKET:?local test socket required}" "${JDBC_PREFIX:?Connector C++ installation required}"
+test -S "$TEST_MYSQL_SOCKET"
+tmp=$(mktemp -d)
+schema="bigchat_test_$$_$(date +%s)"
+db() { mysql --no-defaults --protocol=socket --socket="$TEST_MYSQL_SOCKET" -uroot "$@"; }
+db -e "CREATE DATABASE $schema CHARACTER SET utf8mb4"
+trap 'db -e "DROP DATABASE $schema"; rm -rf "$tmp"' EXIT
+db "$schema" <<'SQL'
+CREATE TABLE login(id BIGINT UNSIGNED PRIMARY KEY,userAccount VARCHAR(50) UNIQUE,isBan INT);
+CREATE TABLE userinfo(userName VARCHAR(50) UNIQUE,nickName VARCHAR(64));
+CREATE TABLE friendrelation(status INT,fromUserId VARCHAR(50),toUserId VARCHAR(50));
+CREATE TABLE userBlock(blockerUserName VARCHAR(50),blockedUserName VARCHAR(50));
+CREATE TABLE groupMember(groupId INT,userId VARCHAR(50),isQuit INT,isMuted INT,joinTime BIGINT,PRIMARY KEY(groupId,userId));
+CREATE TABLE groupChat(groupId INT PRIMARY KEY,isActive INT);
+CREATE TABLE chatrecord(id BIGINT AUTO_INCREMENT PRIMARY KEY,msgId BIGINT,sendUserId TEXT,receiveType INT,
+ receiveId TEXT,msgType INT,msgContent TEXT,msgStatus INT,sendTime BIGINT,readTime BIGINT,extendInfo JSON,sessionId TEXT);
+CREATE TABLE conversations(convId VARCHAR(120) PRIMARY KEY,convType INT,user1Id TEXT,user2Id TEXT,groupId TEXT,lastMsg TEXT,
+ lastMsgId TEXT,lastSenderId TEXT,user1UnreadCount INT,user2UnreadCount INT,updateTime BIGINT,user2isValid INT,user1isVaild INT);
+CREATE TABLE groupMessage(msgId BIGINT AUTO_INCREMENT PRIMARY KEY,groupId INT,senderId TEXT,msgType INT,msgContent TEXT,
+ extendInfo JSON,fileSize INT,sendTime BIGINT,isDeleted INT,isRead INT);
+CREATE TABLE groupMsgRead(msgId BIGINT,userId TEXT,readTime BIGINT);
+CREATE TABLE groupConversations(groupId INT PRIMARY KEY,updateTime BIGINT,lastSenderId TEXT,lastMsg TEXT,validList TEXT,msgType INT);
+INSERT INTO login WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM t WHERE n<15) SELECT n,CONCAT('user',n),0 FROM t;
+INSERT INTO friendrelation VALUES (1,'user2','user1');
+INSERT INTO groupChat VALUES(1,1);
+INSERT INTO groupMember SELECT 1,userAccount,0,0,1 FROM login WHERE id<>15;
+SQL
+db "$schema" -e "ALTER TABLE login ADD password VARCHAR(60), ADD salt VARCHAR(60); ALTER TABLE groupChat ADD creatorId VARCHAR(50), ADD groupName VARCHAR(60);"
+db "$schema" < sql/admin_phase1.sql
+db "$schema" < sql/points.sql
+db "$schema" < sql/points.sql
+cp AccountDeletionDao.* PointsDao.* PointsService.* PointsModel.h AccessPolicy.h "$tmp"
+cat > "$tmp/DatabaseConnectionPool.h" <<'CPP'
+#pragma once
+#include <jdbc/mysql_driver.h>
+#include <jdbc/cppconn/connection.h>
+#include <memory>
+#include <cstdlib>
+struct DatabaseConnectionPool {
+    static DatabaseConnectionPool& instance(){ static DatabaseConnectionPool pool; return pool; }
+    auto acquire(){
+        auto driver=sql::mysql::get_mysql_driver_instance();
+        std::unique_ptr<sql::Connection> c(driver->connect(
+          std::string("unix://")+std::getenv("TEST_MYSQL_SOCKET"),"root",""));
+        c->setSchema(std::getenv("TEST_SCHEMA"));
+        return c;
+    }
+};
+CPP
+cat >"$tmp/Logger.h" <<'CPP'
+#include <iostream>
+struct Logger {
+    static Logger& GetInstance() { static Logger logger; return logger; }
+    void error(const std::string& e){ std::cerr<<e<<std::endl; }
+};
+CPP
+cat >"$tmp/ChatManageController.h" <<'CPP'
+#include <iostream>
+#define LOG_WARN std::cerr
+struct ChatWSServer {static void publishPoints(const std::vector<std::string>&,Json::Value){}};
+CPP
+cat >"$tmp/test.cpp" <<'CPP'
+#include "PointsService.h"
+#include "AccountDeletionDao.h"
+#include "PointsDao.h"
+#include "DatabaseConnectionPool.h"
+#include <jdbc/cppconn/statement.h>
+#include <jdbc/cppconn/exception.h>
+#include <thread>
+#include <cassert>
+#include <iostream>
+#include <atomic>
+using namespace points;
+using J=Json::Value;
+J call(string name,J q){
+    try {return PointsService::handle(q,name,name.empty()?"operator":"");}
+    catch (int code){ J r;r["code"]=code;return r;}
+    catch (const sql::SQLException& e){std::cerr<<e.what()<<"\n"; throw;}
+}
+void sqlRun(string s){
+    auto db=DatabaseConnectionPool::instance().acquire();
+    std::unique_ptr<sql::Statement> st(db->createStatement()); st->execute(s);
+}
+int main(){
+    J grant;
+    grant["id"]="1"; grant["amount"]=1000; grant["note"]="奖励"; grant["op"]="grant";
+    grant["key"]="0123456789abcdef";
+    assert(call("user1",grant)["code"]==400);
+    assert(call("",grant)["code"]==100);
+    assert(call("",grant)["code"]==100);
+    grant["amount"]=10; assert(call("",grant)["code"]==409);
+    grant["op"]="deduct";grant["key"]="0123456789abcdee";
+    assert(call("",grant)["code"]==100);
+    J list;list["op"]="list";
+    assert(call("user1",list)["balance"].asInt()==990);
+    J send;send["op"]="send";send["mode"]="direct";send["target"]="user2";send["shares"]=1;
+    send["key"]="1111111111111111";send["amount"]=1.5;assert(call("user1",send)["code"]==400);
+    send["amount"]=991;assert(call("user1",send)["code"]==422);
+    send["amount"]=88;assert(call("user3",send)["code"]==403);
+    sqlRun("INSERT INTO userBlock VALUES('user2','user1')");
+    assert(call("user1",send)["code"]==403);
+    sqlRun("DELETE FROM userBlock");
+    assert(AccountDeletionDao().deleteAccount("user1",1)==AccountDeletionResult::HasPoints);
+    // Fail AFTER the debit. No chat or points rows may survive a failed insert.
+    sqlRun("CREATE TRIGGER refuse_message BEFORE INSERT ON chatrecord FOR EACH ROW SIGNAL SQLSTATE '45000'");
+    try { PointsService::handle(send,"user1");assert(false); } catch(const sql::SQLException&) {}
+    sqlRun("DROP TRIGGER refuse_message");
+    assert(call("user1",list)["balance"].asInt()==990);
+    assert(call("user2",list)["pending"].asInt()==0);
+    J first=call("user1",send); assert(first["code"]==100);
+    assert(first["message"]["msgContent"].asString()==u8"[积分赠礼] #"+first["gift"].asString()+" 88");
+    assert(call("user1",send)["gift"]==first["gift"]);
+    assert(call("user2",list)["pending"].asInt()==88);
+    J pending=list;pending["filter"]="pending";
+    assert(call("user2",pending)["rows"][0]["gift"]==first["gift"]);
+    J outgoing=list;outgoing["filter"]="out";outgoing["id"]="1";
+    assert(call("",outgoing)["rows"].size()==2);
+    outgoing["before"]=call("",outgoing)["rows"][0]["id"];
+    assert(call("",outgoing)["rows"].size()==1);
+    J get;get["op"]="claim";get["gift"]=first["gift"];
+    assert(call("user3",get)["code"]==403);
+    assert(call("user2",get)["mine"]==88);assert(call("user2",get)["mine"]==88);
+    assert(call("user2",list)["balance"].asInt()==88);
+    send["key"]="2222222222222222";get["gift"]=call("user1",send)["gift"];
+    get["op"]="return";assert(call("user2",get)["state"]=="returned");
+    get["op"]="claim";assert(call("user2",get)["mine"]==0);
+    send["target"]="1";send["mode"]="equal";send["shares"]=5;send["amount"]=101;
+    send["key"]="3333333333333333";assert(call("user1",send)["code"]==400);
+    send["mode"]="random";
+    sqlRun("UPDATE groupMember SET isMuted=1 WHERE userId='user1'");
+    assert(call("user1",send)["code"]==403);
+    sqlRun("UPDATE groupMember SET isMuted=0 WHERE userId='user1'");
+    get["gift"]=call("user1",send)["gift"];
+    assert(call("user15",get)["code"]==403);assert(call("user1",get)["code"]==403);
+    std::vector<std::thread> threads;
+    std::atomic<int> claimed{0},sum{0};
+    for(int i=2;i<=14;++i) threads.emplace_back([&,i]{
+        auto r=call("user"+std::to_string(i),get);assert(r["code"]==100);
+        int n=r["mine"].asInt(); if(n){++claimed;sum+=n;}
+    });
+    for(auto& t:threads)t.join();assert(claimed==5 && sum==101);
+    send["mode"]="equal";send["amount"]=100;send["key"]="4444444444444444";
+    get["gift"]=call("user1",send)["gift"];assert(call("user2",get)["mine"]==20);
+    sqlRun("UPDATE point_gift SET expires_ms=1 WHERE state='open'");
+    PointsDao::expire();PointsDao::expire();
+    assert(call("user3",get)["state"]=="expired");
+    J info=get;info["op"]="detail";
+    auto receipts=call("user1",info)["receipts"];
+    assert(receipts.size()==2 && receipts[0]["amount"]==80 && receipts[1]["amount"]==20);
+    assert(call("user2",info)["receipts"].empty());
+    assert(call("user1",list)["balance"].asInt()==781);
+    J balance;balance["op"]="balance";
+    assert(call("user1",balance)["balance"].asInt()==781);
+    // Concurrent distinct attempts cannot overdraw.
+    send["amount"]=600;
+    std::atomic<int> ok{0};
+    auto spend=[&](char key){auto q=send;q["key"]=string(16,key);auto r=call("user1",q);
+        if(r["code"]==100)++ok;else assert(r["code"]==422);};
+    std::thread a(spend,'a'),b(spend,'b');a.join();b.join();assert(ok==1);
+}
+CPP
+${CXX:-c++} -std=c++17 -pthread -I"$JDBC_PREFIX/include" -L"$JDBC_PREFIX/lib64" -L"$JDBC_PREFIX/lib" \
+ -I/opt/homebrew/include -L/opt/homebrew/lib "$tmp/AccountDeletionDao.cpp" "$tmp/PointsDao.cpp" "$tmp/PointsService.cpp" "$tmp/test.cpp" \
+ -lmysqlcppconn -ljsoncpp -o "$tmp/check"
+TEST_SCHEMA="$schema" "$tmp/check"
+test "$(db "$schema" -N -e 'SELECT SUM(balance)+(SELECT SUM(remaining) FROM point_gift) FROM point_wallet')" = 990
+test "$(db "$schema" -N -e 'SELECT COUNT(*) FROM point_wallet w WHERE balance<>(SELECT SUM(delta) FROM point_entry WHERE owner_id=w.owner_id)')" = 0
+test "$(db "$schema" -N -e 'SELECT COUNT(*) FROM chatrecord')" = 2
+test "$(db "$schema" -N -e 'SELECT COUNT(*) FROM groupMessage')" = 3
+test "$(db "$schema" -N -e 'SELECT COUNT(*) FROM admin_event')" = 2
+test "$(db "$schema" -N < sql/points_check.sql)" = 0
+echo 'points: OK'

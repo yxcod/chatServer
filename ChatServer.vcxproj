@@ -211,7 +211,13 @@
     <ClCompile Include="AdminDao.cpp">
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
+    <ClCompile Include="PointsDao.cpp">
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
     <ClCompile Include="AdminService.cpp">
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <ClCompile Include="PointsService.cpp">
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <ClCompile Include="LoginDao.cpp" />
@@ -320,12 +326,15 @@
     <ClInclude Include="JwtTokenUtil.h" />
     <ClInclude Include="Logger.h" />
     <ClInclude Include="AdminModel.h" />
+    <ClInclude Include="PointsModel.h" />
     <ClInclude Include="PasswordRecovery.h" />
     <ClInclude Include="SafetyMode.h" />
     <ClInclude Include="AdminAuth.h" />
     <ClInclude Include="LoginRegion.h" />
     <ClInclude Include="AdminDao.h" />
+    <ClInclude Include="PointsDao.h" />
     <ClInclude Include="AdminService.h" />
+    <ClInclude Include="PointsService.h" />
     <ClInclude Include="LoginDao.h" />
     <ClInclude Include="LoginModel.h" />
     <ClInclude Include="MerchantReviewCommentModel.h" />
