@@ -98,7 +98,8 @@ void DatabaseConnectionPool::initialize()
     //保证只有首次调用initialize才会进行参数初始化后面直接重复调用直接return
     if (initialized_) return;
    
-    host_ = "45.197.144.95";
+    // MySQL runs on the same Windows host. Never route it via the public IP.
+    host_ = "127.0.0.1";
     user_ = "admin";
     password_ ="yexiang123";
     schema_ = "chatbase";

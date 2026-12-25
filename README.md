@@ -4,12 +4,9 @@ A C++17 instant-messaging server built with Drogon, MySQL Connector/C++, OpenSSL
 
 ## Configuration
 
-Set these environment variables before starting the server:
+The connection pool uses local MySQL at `127.0.0.1` (default port) and schema `chatbase`. Public IP changes do not require a database host change. Verify local TCP access and MySQL account permissions before starting the server.
 
-- `CHATSERVER_DB_HOST`
-- `CHATSERVER_DB_USER`
-- `CHATSERVER_DB_PASSWORD`
-- `CHATSERVER_DB_SCHEMA`
+The current connection pool does not read `CHATSERVER_DB_HOST`, `CHATSERVER_DB_SCHEMA`, `CHATSERVER_DB_USER` or `CHATSERVER_DB_PASSWORD` from the environment.
 
 The JWT signing secret is currently fixed in `UserLoginService.cpp`, so
 `CHATSERVER_JWT_SECRET` is not required. Move it back to secure external
