@@ -1,5 +1,9 @@
 # Backend development conventions
 
+## 全信共享开发记忆
+
+开工先读 [共享开发记忆](../全信-AI共享开发记忆.md) 末尾的任务记录。修改前登记范围，完成或暂停时按同一编号追加结果。只读咨询无需登记。独立检出时优先使用原工作区 `/Users/mac/code/全信-AI共享开发记忆.md`。无法访问时说明情况并提供可追加的交接记录。
+
 ## Database models
 
 - Every new database table must have a corresponding C++ `*Model` class in
