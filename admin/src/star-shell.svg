@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="rim" x2=".3" y2="1">
+      <stop stop-color="#fff8cd"/><stop offset=".55" stop-color="#ffd579"/><stop offset="1" stop-color="#b66c19"/>
+    </linearGradient>
+    <radialGradient id="jade" cy="0" r=".95">
+      <stop stop-color="#f1fff3"/><stop offset=".38" stop-color="#89f1d3"/><stop offset=".75" stop-color="#17b394"/><stop offset="1" stop-color="#006c62"/>
+    </radialGradient>
+    <linearGradient id="rib" x2="1" y2=".1">
+      <stop stop-color="#00766e" stop-opacity=".65"/><stop offset=".47" stop-color="#e9fff6" stop-opacity=".85"/><stop offset="1" stop-color="#007f71" stop-opacity=".4"/>
+    </linearGradient>
+    <linearGradient id="gold" x2=".25" y2="1">
+      <stop stop-color="#fffdd3"/><stop offset=".6" stop-color="#ffcd56"/><stop offset="1" stop-color="#ee942c"/>
+    </linearGradient>
+    <path id="fan" d="M64 115Q55 115 49 109Q30 111 31 93L9 68Q-1 53 13 43Q10 27 29 25Q35 10 50 15Q64 3 78 15Q94 10 99 25Q118 26 115 43Q129 53 119 68L97 93Q98 111 79 109Q73 115 64 115Z"/>
+    <path id="ribShape" d="M64 108Q61 84 54 28Q53 15 64 13Q75 15 74 28Q67 84 64 108Z"/>
+    <path id="star" d="M64 32Q69 57 94 63Q69 69 64 94Q59 69 34 63Q59 57 64 32Z"/>
+  <clipPath id="edge"><use href="#fan"/></clipPath></defs>
+  <use href="#fan" transform="translate(0 3)" fill="#056d60" stroke="#056d60" stroke-width="4"/>
+  <use href="#fan" fill="url(#jade)" stroke="url(#rim)" stroke-width="4"/>
+  <g clip-path="url(#edge)" fill="url(#rib)" opacity=".84">
+    <use href="#ribShape"/>
+    <use href="#ribShape" transform="rotate(15 64 108) translate(0 4)"/>
+    <use href="#ribShape" transform="rotate(-15 64 108) translate(0 4)"/>
+    <use href="#ribShape" transform="rotate(30 64 108) translate(0 10)"/>
+    <use href="#ribShape" transform="rotate(-30 64 108) translate(0 10)"/>
+    <use href="#ribShape" transform="rotate(43 64 108) translate(0 20)"/>
+    <use href="#ribShape" transform="rotate(-43 64 108) translate(0 20)"/>
+  </g>
+  <path d="M16 45Q24 43 29 49M33 27Q40 20 47 25M54 18Q64 10 74 18M83 23Q91 22 94 29" stroke="white" stroke-width="4" fill="none" stroke-linecap="round" opacity=".9"/>
+  <use href="#star" stroke-linejoin="round" transform="translate(0 3)" fill="#966320" stroke="#966320" stroke-width="4"/>
+  <use href="#star" fill="url(#gold)" stroke="#fff6be" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M64 35L64 63L38 63Q58 57 64 35" fill="#fffbd6"/>
+  <path d="M64 91L64 63L90 63Q70 69 64 91" fill="#ed9f23"/>
+</svg>

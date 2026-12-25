@@ -36,7 +36,7 @@ Json::Value AccountDeletionService::deleteAccount(
     const auto result = AccountDeletionDao().deleteAccount(
         userName, Logger::GetInstance().getcurrentTime());
     if (result == AccountDeletionResult::HasPoints)
-        return response(105, u8"请先处理剩余积分，并等待发出的积分结清");
+        return response(105, u8"请先处理剩余星贝，并等待发出的星贝结清");
     if (result == AccountDeletionResult::OwnsActiveGroup)
         return response(103, u8"请先解散或转让由你创建的群聊");
     if (result == AccountDeletionResult::AccountUnavailable)

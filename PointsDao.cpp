@@ -91,6 +91,7 @@ string sessionId(string a, string b) {
     return a+"_"+b;
 }
 string cardText(const PointGiftModel& g) {
+    // Stable chat wire tags for previously released clients. Display labels are separate.
     if (g.mode=="direct") return u8"[积分赠礼] #"+g.id+" "+to_string(g.total);
     return u8"[积分福袋] #"+g.id+" "+to_string(g.shares)+(g.mode=="equal"?" equal":" random");
 }
@@ -114,7 +115,7 @@ void storeMessage(Db& db, PointGiftModel& g) {
                  "lastMsgId=VALUES(lastMsgId),lastSenderId=VALUES(lastSenderId),updateTime=VALUES(updateTime),"
                  "user1UnreadCount=user1UnreadCount+IF(user1Id=?,1,0),"
                  "user2UnreadCount=user2UnreadCount+IF(user2Id=?,1,0),user2isValid=1,user1isVaild=1",
-              {g.session,a,b,u8"[积分赠礼]",mid,a,at,b,b});
+              {g.session,a,b,u8"[星贝赠礼]",mid,a,at,b,b});
         bool matched=false;
         read(db,"SELECT user1Id,user2Id FROM conversations WHERE convId=? FOR UPDATE",{g.session},
              [&](Row& r){matched=access_policy::pairMatches(col(r,1),col(r,2),a,b);});
@@ -132,7 +133,7 @@ void storeMessage(Db& db, PointGiftModel& g) {
         write(db,"INSERT INTO groupConversations(groupId,updateTime,lastSenderId,lastMsg,validList,msgType) "
                  "VALUES(?,?,?,?,?,0) ON DUPLICATE KEY UPDATE updateTime=VALUES(updateTime),"
                  "lastSenderId=VALUES(lastSenderId),lastMsg=VALUES(lastMsg),validList=VALUES(validList),msgType=0",
-              {g.group,at,a,u8"[积分福袋]",valid});
+              {g.group,at,a,u8"[星贝福袋]",valid});
     }
     write(db,"UPDATE point_gift SET message_id=? WHERE id=?",{to_string(g.messageId),g.id});
 }

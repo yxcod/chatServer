@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test'
 
 for (const width of [390,1440]) {
-  test('积分调整与流水 '+width,async({page})=>{
+  test('星贝调整与流水 '+width,async({page})=>{
     await page.setViewportSize({width,height:844})
     let balance=80
     const list={rows:[{id:'7',account:'fixture',nick:'小夏',state:0}],total:1}
@@ -27,13 +27,16 @@ for (const width of [390,1440]) {
     })
     await page.goto('/')
     await page.getByText('详情与管理').click()
-    await page.getByText('积分管理').click()
+    await page.getByText('星贝管理').click()
     await expect(page.locator('.balance b')).toHaveText('80')
+    await expect(page.locator('.balance')).toContainText('可用星贝')
+    await expect(page.locator('.star-shell')).toHaveJSProperty('naturalWidth',128)
     for(const op of ['grant','deduct']){
       await page.getByLabel('调整类型').selectOption(op)
-      await page.getByPlaceholder('积分数量').fill('10')
+      await page.getByPlaceholder('星贝数量').fill('10')
       await page.getByPlaceholder('操作原因（用户可见）').fill('测试奖励')
       await page.getByText('核对调整').click()
+      await expect(page.locator('.review')).toContainText('10 枚星贝')
       await page.getByText(op==='grant'?'确认官网分发':'确认官网扣除').click()
       await expect(page.locator('.balance b')).toHaveText(op==='grant'?'90':'80')
       await expect(page.locator('.entry').first()).toContainText(op==='grant'?'官网分发 +10':'官网扣除 -10')

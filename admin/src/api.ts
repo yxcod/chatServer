@@ -88,7 +88,7 @@ export async function request<T>(action: string, fields: Record<string, unknown>
       401: action === 'login' ? '账号、密码或动态码不正确，请使用新的验证码' : '会话已过期，请重新登录',
       403: '管理入口未授权，请检查站点和代理配置',
       404: '找不到此账号或管理接口',
-      422: action === 'points' ? '用户可用积分不足' : '管理员密码错误，请重新输入',
+      422: action === 'points' ? '用户可用星贝不足' : '管理员密码错误，请重新输入',
       424: '签名密钥缺失或不匹配，未开启安全模式',
       409: action.startsWith('safety') ? '确认已过期或状态已改变，请刷新后重试'
         : action.endsWith('Report') ? '举报已处理或账号状态已变更，请重新核实' : '账号状态已变更，请刷新详情后重试',

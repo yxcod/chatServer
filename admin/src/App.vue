@@ -833,7 +833,7 @@ onUnmounted(() => {
           </div>
           <div class="tabs">
             <button
-              v-for="(label, key) in { profile: '账号资料', points:'积分管理', history: '处罚历史', logins: '登录记录' }"
+              v-for="(label, key) in { profile: '账号资料', points:'星贝管理', history: '处罚历史', logins: '登录记录' }"
               :key="key"
               :class="{ on: tab === key }"
               @click="tab = key"

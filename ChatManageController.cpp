@@ -825,7 +825,7 @@ void ChatWSServer::publishPoints(const std::vector<std::string>& users, Json::Va
         extras["groupName"]=message["groupName"]=GroupChatDao().getGroupById(id).getGroupName();
     }
     sendToUsers(std::unordered_set<std::string>(users.begin(),users.end()),message);
-    const std::string preview=group?u8"[积分福袋]":u8"[积分赠礼]";
+    const std::string preview=group?u8"[星贝福袋]":u8"[星贝赠礼]";
     extras["preview"]=preview;
     JPushService::pushToUsers(users,group?extras["groupName"].asString():name,preview,extras);
 }
@@ -995,7 +995,8 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
         !connectedUserName(conn).empty()) consoleapp::activity(identity->user);
     if ((msgType == "chat" || msgType == "groupChat") && jsonMsg["msgContent"].isString()) {
         const auto text=jsonMsg["msgContent"].asString();
-        if (text.rfind(u8"[积分赠礼] #",0)==0 || text.rfind(u8"[积分福袋] #",0)==0) {
+        if (text.rfind(u8"[星贝赠礼] #",0)==0 || text.rfind(u8"[星贝福袋] #",0)==0 ||
+            text.rfind(u8"[积分赠礼] #",0)==0 || text.rfind(u8"[积分福袋] #",0)==0) {
             jsonMsg["msgContent"]=" "+text;
         }
     }
