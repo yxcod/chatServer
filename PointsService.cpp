@@ -17,14 +17,49 @@ int positive(const Json::Value& value, int limit) {
           value.asInt()>0 && value.asInt()<=limit);
     return value.asInt();
 }
+int indexOf(const Json::Value& v,int maxValue) {
+    valid((v.type()==Json::intValue || v.type()==Json::uintValue) &&
+          v.isInt() && v.asInt()>=0 && v.asInt()<=maxValue);
+    return v.asInt();
+}
 Command parse(const Json::Value& q, const string& actor, const string& admin) {
     valid(q.isObject());
     Command c;
     c.actor=actor; c.admin=admin; c.op=field(q,"op");
+    if (c.op=="buyStyle" || c.op=="wearStyle") {
+        // Bind a confirmation to the session that opened the preview.
+        valid(!actor.empty() && admin.empty() && field(q,"account")==actor);
+    }
     if (!admin.empty()) {
         c.owner=field(q,"id");
         valid(access_policy::positiveId(c.owner) &&
               (c.op=="list" || c.op=="grant" || c.op=="deduct"));
+    } else if (!actor.empty() && c.op=="shop") {
+        return c;
+    } else if (!actor.empty() && c.op=="peerStyles") {
+        c.target=field(q,"target");
+        c.targetGroup=field(q,"group");
+        valid(c.target.empty()!=c.targetGroup.empty() && c.target.size()<=200);
+        if(c.target.empty()) valid(access_policy::positiveId(c.targetGroup)>0);
+        return c;
+    } else if (!actor.empty() && c.op=="wearStyle") {
+        const auto& styles=q["styles"];
+        valid(styles.isArray() && styles.size()==5);
+        for(int k=0;k<5;++k) c.outfit.styles[k]=indexOf(styles[k],3);
+        c.outfit.revision=indexOf(q["revision"],2147483647);
+        return c;
+    } else if (!actor.empty() && c.op=="buyStyle") {
+        c.suite=positive(q["suite"],3);
+        c.part=indexOf(q["part"],5);
+        c.catalog=positive(q["catalog"],1000000);
+        c.amount=positive(q["amount"],1000000);
+        c.key=field(q,"key");
+        valid(c.key.size()==32 && c.key.find_first_not_of("0123456789abcdef")==string::npos);
+        c.key="shop:"+c.key;
+        static const string suites[]={u8"浅海鲸歌",u8"星环漫游",u8"樱糖云梦"};
+        static const string parts[]={u8"完整套装",u8"应用配色",u8"聊天背景",u8"聊天气泡",u8"头像框",u8"按键特效"};
+        c.note=suites[c.suite-1]+" · "+parts[c.part];
+        return c;
     } else valid(!actor.empty() && (c.op=="list" || c.op=="balance" || c.op=="send" ||
                                   c.op=="detail" || c.op=="claim" || c.op=="return"));
     if (c.op=="list" || c.op=="balance") {
@@ -65,6 +100,37 @@ Json::Value PointsService::handle(const Json::Value& q,const string& actor,const
     ChatWSServer::notifySystemNotices(result.noticeAccounts);
     Json::Value out;
     out["code"]=100;
+    if(c.op=="peerStyles") {
+        auto& rows=out["rows"];
+        rows=Json::Value(Json::arrayValue);
+        for(const auto& peer:result.peers) {
+            Json::Value row;
+            row["account"]=peer.account; row["bubble"]=peer.bubble; row["frame"]=peer.frame;
+            rows.append(row);
+        }
+        return out;
+    }
+    if(c.op=="shop" || c.op=="buyStyle" || c.op=="wearStyle") {
+        out["catalog"]=catalogVersion;
+        out["balance"]=Json::Int64(result.wallet.balance);
+        out["revision"]=Json::Int64(result.outfit.revision);
+        out["receipt"]=result.receipt;
+        for(int n:bundlePrices) out["bundles"].append(n);
+        for(int n:piecePrices) out["prices"].append(n);
+        for(int n:result.unlocked) out["unlocked"].append(n);
+        for(int n:result.spent) out["spent"].append(n);
+        for(int n:result.outfit.styles) out["styles"].append(n);
+        auto& rows=out["orders"];
+        rows=Json::Value(Json::arrayValue);
+        for(const auto& order:result.orders) {
+            Json::Value row;
+            row["id"]=order.entryId; row["suite"]=order.suite; row["part"]=order.part;
+            row["at"]=Json::Int64(order.entry.created); row["amount"]=-order.entry.delta;
+            row["note"]=order.entry.note; row["after"]=Json::Int64(order.entry.after);
+            rows.append(row);
+        }
+        return out;
+    }
     if (c.op=="list" || c.op=="balance") {
         out["balance"]=Json::Int64(result.wallet.balance);
         if (c.op=="balance") return out;

@@ -4,7 +4,7 @@ import { request, date, ApiError, type Account } from './api'
 
 type Entry = {id:string, kind:string, delta:number, after:number, at:number, peer:string, note:string, state:string, gift:string, mode:string}
 type Ledger = {balance:number, pending:number, more:boolean, rows:Entry[]}
-const names:Record<string,string> = {grant:'官网分发',deduct:'官网扣除',send:'赠送星贝',claim:'领取星贝',refund:'星贝退回'}
+const names:Record<string,string> = {shop:'商城购买',grant:'官网分发',deduct:'官网扣除',send:'赠送星贝',claim:'领取星贝',refund:'星贝退回'}
 const states:Record<string,string> = {open:'待领完',done:'已领完',expired:'已到期',returned:'已退回'}
 const props=defineProps<{user:Account}>()
 const emit=defineEmits<{failed:[e:unknown]}>()

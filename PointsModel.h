@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <array>
 #include <vector>
 #include <cstdint>
 
@@ -23,11 +24,37 @@ struct PointEntryModel {
     Number after = 0, created = 0;
     string state, mode, peer, groupName;
 };
+// Catalog indices are durable protocol IDs. Never reuse an index for a new item.
+inline constexpr int catalogVersion = 1;
+inline constexpr int bundlePrices[] = {588,688,628};
+inline constexpr int piecePrices[] = {218,168,128,138,108};
+struct StarOrderModel {
+    string entryId, owner;
+    int suite=0, part=0, catalog=0, granted=0;
+    PointEntryModel entry;
+};
+struct StarOutfitModel {
+    string owner;
+    std::array<int,5> styles{};
+    Number revision=0;
+};
+struct VisibleStyle {
+    string account;
+    int bubble=0, frame=0;
+};
 struct Command {
+    int suite=0, part=0, catalog=0;
+    string targetGroup;
+    StarOutfitModel outfit;
     string op, actor, admin, owner, target, mode, gift, key, note, filter, before;
     int amount = 0, shares = 1;
 };
 struct Result {
+    std::vector<StarOrderModel> orders;
+    std::array<int,3> unlocked{}, spent{};
+    StarOutfitModel outfit;
+    std::vector<VisibleStyle> peers;
+    string receipt;
     PointWalletModel wallet;
     PointGiftModel gift;
     std::vector<PointEntryModel> entries;

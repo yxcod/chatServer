@@ -185,7 +185,7 @@ string resolve(Db& db, const Command& c, Result& out, string& account) {
     if (admin) { query+="id=CAST(? AS UNSIGNED)"; args={c.owner}; }
     else { query+="userAccount IN (?,?)"; args={c.actor,direct?c.target:c.actor}; }
     query+=" ORDER BY id";
-    if (c.op!="list" && c.op!="balance") query+=" FOR UPDATE";
+    if (c.op!="list" && c.op!="balance" && c.op!="shop" && c.op!="peerStyles") query+=" FOR UPDATE";
     read(db,query,args,[&](Row& r){
         const auto name=col(r,2);
         check(admin ? (c.op=="list" || r.getInt(3)!=2) : r.getInt(3)==0);
@@ -224,7 +224,7 @@ void history(Db& db, const Command& c, Result& out) {
     if (!c.before.empty()) { where+=" AND e.id<CAST(? AS UNSIGNED)"; args.push_back(c.before); }
     if (c.filter=="in") where+=" AND e.delta>0";
     if (c.filter=="out") where+=" AND e.delta<0";
-    read(db,"SELECT e.id,e.kind,e.delta,e.balance_after,e.gift_id,e.note,e.created_ms,g.state,g.mode,"
+    read(db,"SELECT e.id,IF(e.request_key LIKE 'shop:%','shop',e.kind),e.delta,e.balance_after,e.gift_id,e.note,e.created_ms,g.state,g.mode,"
             "COALESCE(NULLIF(u.nickName,''),l.userAccount,''),gc.groupName FROM point_entry e "
             "LEFT JOIN point_gift g ON g.id=e.gift_id "
             "LEFT JOIN groupChat gc ON gc.groupId=g.group_id "
@@ -237,6 +237,104 @@ void history(Db& db, const Command& c, Result& out) {
         e.state=col(r,8); e.mode=col(r,9); e.peer=col(r,10); e.groupName=col(r,11);
         out.entries.push_back(e);
     });
+}
+// Same lock order as gifts and admin adjustments: account, then wallet.
+// A purchase row and its ledger entry together represent a permanent grant.
+// At most 15 rows per account, so no mutable second balance/ownership cache.
+void loadShop(Db& db, Result& out) {
+    const auto& owner=out.wallet.owner;
+    auto& w=out.outfit;
+    w.owner=owner;
+    read(db,"SELECT palette,wallpaper,bubble,frame,tap,revision FROM star_outfit WHERE owner_id=?",
+         {owner},[&](Row& r){
+        for(int k=0;k<5;++k) w.styles[k]=r.getInt(k+1);
+        w.revision=r.getInt64(6);
+    });
+    read(db,"SELECT o.entry_id,o.suite,o.part,o.catalog,o.granted,e.delta,e.balance_after,"
+            "e.request_key,e.note,e.created_ms,e.owner_id,e.kind "
+            "FROM star_order o JOIN point_entry e ON e.id=o.entry_id "
+            "WHERE o.owner_id=? ORDER BY o.entry_id DESC",{owner},[&](Row& r){
+        StarOrderModel o;
+        o.owner=owner; o.entryId=col(r,1); o.suite=r.getInt(2); o.part=r.getInt(3);
+        o.catalog=r.getInt(4); o.granted=r.getInt(5);
+        auto& e=o.entry;
+        e.id=o.entryId; e.delta=r.getInt(6); e.after=r.getInt64(7); e.key=col(r,8);
+        e.note=col(r,9); e.created=r.getInt64(10); e.owner=col(r,11); e.kind=col(r,12);
+        check(e.owner==owner && e.kind=="deduct" && e.key.rfind("shop:",0)==0 &&
+              e.delta<0 && e.delta>=-1000000 && o.suite>=1 && o.suite<=3 &&
+              o.part>=0 && o.part<=5 && o.granted>=1 && o.granted<=31,500);
+        const auto i=o.suite-1;
+        check(!(out.unlocked[i]&o.granted),500);
+        out.unlocked[i]|=o.granted;
+        out.spent[i]-=e.delta;
+        out.orders.push_back(o);
+    });
+    const auto balance=one(db,"SELECT balance FROM point_wallet WHERE owner_id=?",{owner});
+    out.wallet.balance=balance.empty()?0:std::stoll(balance);
+}
+void buy(Db& db,const Command& c,Result& out) {
+    for(const auto& o:out.orders) {
+        if(o.entry.key!=c.key) continue;
+        check(o.suite==c.suite && o.part==c.part && o.catalog==c.catalog &&
+              -o.entry.delta==c.amount,409);
+        out.receipt=o.entryId;
+        return;
+    }
+    const int i=c.suite-1;
+    const int wanted=c.part==0?31:1<<(c.part-1);
+    const int mask=out.unlocked[i];
+    const int due=bundlePrices[i]-out.spent[i];
+    check(c.catalog==catalogVersion && due>0 && (mask&wanted)!=wanted,409);
+    const int cost=c.part==0?due:(std::min)(due,piecePrices[c.part-1]);
+    check(cost==c.amount,409); // never charge against a stale confirmation
+    const int granted=(cost==due?31:wanted)&~mask;
+    check(granted!=0 && cost>0,409);
+    post(db,out.wallet.owner,"deduct",-cost,"",c.key,c.note,clockMs(db));
+    auto id=one(db,"SELECT LAST_INSERT_ID()");
+    check(write(db,"INSERT INTO star_order(entry_id,owner_id,suite,part,catalog,granted) "
+                   "VALUES(?,?,?,?,?,?)",{id,out.wallet.owner,to_string(c.suite),to_string(c.part),
+                   to_string(c.catalog),to_string(granted)})==1,500);
+    out.receipt=id;
+    out.orders.clear();
+    out.unlocked={}; out.spent={};
+    loadShop(db,out);
+    check(!out.orders.empty() && out.orders.front().entryId==id,500);
+}
+void wear(Db& db,const Command& c,Result& out) {
+    const auto& styles=c.outfit.styles;
+    auto& w=out.outfit;
+    if(styles==w.styles) return;
+    check(c.outfit.revision==w.revision,409);
+    Args args{w.owner};
+    for(int k=0;k<5;++k) {
+        const int s=styles[k];
+        check(s==0 || (out.unlocked[s-1]&(1<<k)));
+        args.push_back(to_string(s));
+    }
+    check(write(db,"INSERT INTO star_outfit(owner_id,palette,wallpaper,bubble,frame,tap,revision) "
+                   "VALUES(?,?,?,?,?,?,1) ON DUPLICATE KEY UPDATE palette=VALUES(palette),"
+                   "wallpaper=VALUES(wallpaper),bubble=VALUES(bubble),frame=VALUES(frame),"
+                   "tap=VALUES(tap),revision=revision+1",args)>0,500);
+    w.styles=styles;
+    ++w.revision;
+}
+void peerStyles(Db& db,const Command& c,Result& out) {
+    // Return only publicly worn items in an existing chat, never inventory.
+    string query="SELECT DISTINCT l.userAccount,w.bubble,w.frame FROM star_outfit w "
+                 "JOIN login l ON l.id=w.owner_id AND l.isBan=0 ";
+    Args args;
+    if(!c.target.empty()) {
+        query+="WHERE l.userAccount=? AND EXISTS (SELECT 1 FROM friendrelation WHERE status=1 "
+               "AND ((fromUserId=? AND toUserId=?) OR (fromUserId=? AND toUserId=?)))";
+        args={c.target,c.actor,c.target,c.target,c.actor};
+    } else {
+        query+="JOIN groupMember m ON m.userId=l.userAccount AND m.isQuit=0 "
+               "JOIN groupChat g ON g.groupId=m.groupId AND g.isActive=1 "
+               "JOIN groupMember me ON me.groupId=m.groupId AND me.isQuit=0 "
+               "WHERE m.groupId=? AND me.userId=?";
+        args={c.targetGroup,c.actor};
+    }
+    read(db,query,args,[&](Row& r){out.peers.push_back({col(r,1),r.getInt(2),r.getInt(3)});});
 }
 void act(Db& db, const Command& c, Result& out) {
     auto& g=out.gift;
@@ -306,6 +404,12 @@ Result PointsDao::execute(const Command& c) {
     const auto targetId=resolve(db,c,out,account);
     const auto& owner=out.wallet.owner;
     if (c.op=="list" || c.op=="balance") history(db,c,out);
+    else if (c.op=="peerStyles") peerStyles(db,c,out);
+    else if (c.op=="shop" || c.op=="buyStyle" || c.op=="wearStyle") {
+        loadShop(db,out);
+        if(c.op=="buyStyle") buy(db,c,out);
+        if(c.op=="wearStyle") wear(db,c,out);
+    }
     else if (c.op=="send" || c.op=="grant" || c.op=="deduct") {
         const int delta=c.op=="grant"?c.amount:-c.amount;
         bool replay=false;

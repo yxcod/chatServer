@@ -37,6 +37,8 @@ db "$schema" < sql/points.sql
 db "$schema" < sql/system_notice.sql
 db "$schema" < sql/system_notice.sql
 db "$schema" -e "ALTER TABLE groupMember ADD quitTime BIGINT"
+db "$schema" < sql/star_shop.sql
+db "$schema" < sql/star_shop.sql
 cp GroupMemberDao.* GroupMemberModel.h SystemNotice* AccountDeletionDao.* PointsDao.* PointsService.* PointsModel.h AccessPolicy.h "$tmp"
 cat > "$tmp/DatabaseConnectionPool.h" <<'CPP'
 #pragma once
@@ -87,6 +89,7 @@ cat >"$tmp/test.cpp" <<'CPP'
 using namespace points;
 using J=Json::Value;
 J call(string name,J q){
+    if ((q["op"]=="buyStyle" || q["op"]=="wearStyle") && !q.isMember("account")) q["account"]=name;
     try {return PointsService::handle(q,name,name.empty()?"operator":"");}
     catch (int code){ J r;r["code"]=code;return r;}
     catch (const sql::SQLException& e){std::cerr<<e.what()<<"\n"; throw;}
@@ -225,6 +228,90 @@ int main(){
     auto spend=[&](char key){auto q=send;q["key"]=string(16,key);auto r=call("user1",q);
         if(r["code"]==100)++ok;else assert(r["code"]==422);};
     std::thread a(spend,'a'),b(spend,'b');a.join();b.join();assert(ok==1);
+    // Independent wallets, one ledger. No production endpoints or accounts.
+    sqlRun("INSERT INTO login(id,userAccount,isBan) VALUES(25,'buyer5',0),(16,'buyer6',0),(17,'buyer7',0),(18,'buyer8',0)");
+    sqlRun("INSERT INTO groupMember(groupId,userId,isQuit,isMuted,joinTime) VALUES(1,'buyer5',0,0,1),(1,'buyer6',0,0,1)");
+    auto fund=[&](string id,int amount){
+        grant["id"]=id;grant["amount"]=amount;grant["key"]=string(32,'f');
+        assert(call("",grant)["code"]==100);
+    };
+    fund("25",688); fund("16",588); fund("17",588); fund("18",588);
+    J shop;shop["op"]="shop";
+    J buy;buy["op"]="buyStyle";buy["suite"]=2;buy["part"]=3;buy["catalog"]=1;
+    buy["key"]=string(32,'a');buy["amount"]=128;
+    assert(call("",buy)["code"]==400);
+    auto bad=buy;
+    bad["account"]="buyer6";assert(call("buyer5",bad)["code"]==400);bad=buy;
+    bad["amount"]=1;assert(call("buyer5",bad)["code"]==409);
+    bad["part"]=1.0;assert(call("buyer5",bad)["code"]==400);
+    bad["part"]=6;assert(call("buyer5",bad)["code"]==400);
+    assert(call("user15",buy)["code"]==422);
+    sqlRun("CREATE TRIGGER refuse_order BEFORE INSERT ON star_order FOR EACH ROW SIGNAL SQLSTATE '45000'");
+    try { auto failed=buy; failed["account"]="buyer5"; PointsService::handle(failed,"buyer5");assert(false); } catch(const sql::SQLException&) {}
+    sqlRun("DROP TRIGGER refuse_order");
+    assert(call("buyer5",shop)["balance"]==688 && call("buyer5",shop)["orders"].empty());
+    auto concurrent=[&](string user,J left,J right){
+        J x,y;
+        std::thread t([&]{x=call(user,left);}),u([&]{y=call(user,right);});
+        t.join();u.join();
+        return std::make_pair(x,y);
+    };
+    auto same=concurrent("buyer5",buy,buy);
+    assert(same.first["code"]==100 && same.second["code"]==100 &&
+           same.first["receipt"]==same.second["receipt"] && same.second["balance"]==560);
+    auto pack=buy;pack["part"]=0;pack["amount"]=560;
+    assert(call("buyer5",pack)["code"]==409); // same key, different order
+    pack["key"]=string(32,'b'); pack["amount"]=688;
+    assert(call("buyer5",pack)["code"]==409);
+    pack["amount"]=560;
+    assert(call("buyer5",pack)["unlocked"][1]==31);
+    assert(call("buyer5",buy)["balance"]==0); // replay after later purchase
+    assert(call("buyer5",list)["rows"][0]["kind"]=="shop");
+    J wear;wear["op"]="wearStyle";wear["revision"]=0;
+    for(int k=0;k<5;++k) wear["styles"].append(2);
+    assert(call("buyer6",wear)["code"]==403);
+    assert(call("buyer5",wear)["revision"]==1);
+    wear["styles"][0]=0;assert(call("buyer5",wear)["code"]==409);
+    J peers;peers["op"]="peerStyles";peers["group"]="1";
+    assert(call("buyer6",peers)["rows"][0]["frame"]==2);
+    assert(call("user15",peers)["rows"].empty());
+    pack["suite"]=1;pack["amount"]=588;
+    auto another=pack;another["key"]=string(32,'c');
+    auto multi=concurrent("buyer6",pack,another);
+    assert(multi.first["code"].asInt()+multi.second["code"].asInt()==509);
+    assert(call("buyer6",shop)["orders"].size()==1);
+    auto piece=buy;piece["suite"]=1;
+    concurrent("buyer7",piece,pack);
+    const auto state=call("buyer7",shop);
+    assert(state["orders"].size()==1);
+    if(state["balance"]==460) {
+        pack["amount"]=460;assert(call("buyer7",pack)["balance"]==0);
+    } else assert(state["balance"]==0);
+    // Last single hits cap, remaining item unlocks without another debit.
+    int amounts[]={218,168,128,74};
+    for(int k=0;k<4;++k) {
+        piece["part"]=k+1;piece["amount"]=amounts[k];piece["key"]=string(32,'a'+k);
+        assert(call("buyer8",piece)["code"]==100);
+    }
+    assert(call("buyer8",shop)["unlocked"][0]==31);
+    assert(call("buyer8",balance)["balance"]==0);
+    // A purchase and an admin deduction compete for the same last 128.
+    sqlRun("INSERT INTO login(id,userAccount,isBan) VALUES(26,'buyer9',0)");
+    fund("26",128);
+    auto deduction=grant;
+    deduction["op"]="deduct"; deduction["key"]=string(32,'d');
+    auto stale=buy;stale["catalog"]=2;
+    assert(call("buyer9",stale)["code"]==409);
+    J paid,adjusted;
+    std::thread purchase([&]{paid=call("buyer9",buy);});
+    std::thread admin([&]{adjusted=call("",deduction);});
+    purchase.join();admin.join();
+    assert((paid["code"]==100 && adjusted["code"]==422) ||
+           (paid["code"]==422 && adjusted["code"]==100));
+    auto finalShop=call("buyer9",shop);
+    assert(finalShop["balance"]==0);
+    assert(finalShop["orders"].size()==(paid["code"]==100?1:0));
+    assert(call("buyer9",list)["rows"].size()==2);
 }
 CPP
 ${CXX:-c++} -std=c++17 -pthread -I"$JDBC_PREFIX/include" -L"$JDBC_PREFIX/lib64" -L"$JDBC_PREFIX/lib" \
@@ -237,6 +324,7 @@ test "$(db "$schema" -N -e 'SELECT SUM(balance)+(SELECT SUM(remaining) FROM poin
 test "$(db "$schema" -N -e 'SELECT COUNT(*) FROM point_wallet w WHERE balance<>(SELECT SUM(delta) FROM point_entry WHERE owner_id=w.owner_id)')" = 0
 test "$(db "$schema" -N -e 'SELECT COUNT(*) FROM chatrecord')" = 3
 test "$(db "$schema" -N -e 'SELECT COUNT(*) FROM groupMessage')" = 3
-test "$(db "$schema" -N -e 'SELECT COUNT(*) FROM admin_event')" = 25
+test "$(db "$schema" -N -e 'SELECT COUNT(*) FROM admin_event')" = "$(db "$schema" -N -e "SELECT 30+COUNT(*) FROM point_entry WHERE owner_id=26 AND kind='deduct' AND request_key LIKE 'admin:%'")"
 test "$(db "$schema" -N < sql/points_check.sql)" = 0
-echo 'points: OK'
+test -z "$(db "$schema" -N < sql/star_shop_check.sql)"
+echo 'points + shop: OK'
