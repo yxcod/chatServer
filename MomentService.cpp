@@ -1,3 +1,4 @@
+#include "MediaStorage.h"
 #include "AccessPolicy.h"
 #include "MomentService.h"
 #include "ImageThumbnail.h"
@@ -220,8 +221,9 @@ void removeMomentMediaFiles(const std::string& userName,
             continue;
         }
         std::error_code error;
-        const auto source = (image ? fs::path("./imageData") : fs::path("./videoData")) /
-            userName / fileName;
+        const auto source = media::storage().find((image ? fs::path("./imageData") : fs::path("./videoData")) /
+            userName / fileName);
+        if (source.empty()) continue;
         fs::remove(source, error);
         if (image) api::thumbnail::erase(source);
         if (error)

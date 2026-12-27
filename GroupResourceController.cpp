@@ -1,3 +1,4 @@
+#include "MediaStorage.h"
 #include "GroupResourceController.h"
 #include "FilesController.h"
 #include "ImageThumbnail.h"
@@ -21,7 +22,7 @@ constexpr std::size_t kMaxPhotoBytes = 5ULL * 1024 * 1024;
 constexpr std::size_t kMaxCoverBytes = 2ULL * 1024 * 1024;
 constexpr std::size_t kMaxAlbumVideoBytes = 300ULL * 1024 * 1024;
 constexpr std::size_t kMaxFileBytes = 300ULL * 1024 * 1024;
-const std::filesystem::path kResourceRoot = "./groupResourceData";
+const std::filesystem::path kResourceRoot = "groupResourceData";
 std::atomic<std::uint64_t> sequence{0};
 
 drogon::HttpResponsePtr reply(int code, const std::string& message,
@@ -179,23 +180,20 @@ void GroupResourceController::upload(const drogon::HttpRequestPtr& req,
         std::to_string(now) + "_" + std::to_string(sequence.fetch_add(1)) + ".cover.jpg" :
         std::string();
     const auto directory = kResourceRoot / std::to_string(groupId);
-    const auto target = directory / storedName;
-    const auto temporary = target.string() + ".uploading";
-    const auto coverTarget = coverStoredName.empty() ? std::filesystem::path() :
-        directory / coverStoredName;
-    const auto coverTemporary = coverStoredName.empty() ? std::string() :
-        coverTarget.string() + ".uploading";
+    std::vector<media::Part> parts{{directory / storedName,file.fileContent()}};
+    if (!coverStoredName.empty())
+        parts.push_back({directory / coverStoredName,files[coverIndex].fileContent()});
+    const auto saved = media::storage().save(parts);
+    if (saved.outcome == media::Outcome::full) {
+        callback(reply(507, media::fullMessage, drogon::k507InsufficientStorage)); return;
+    }
+    if (saved.outcome != media::Outcome::saved) {
+        callback(reply(500, "Upload failed", drogon::k500InternalServerError)); return;
+    }
+    const auto& target = saved.files.front();
+    bool inserted = false;
     try
     {
-        std::filesystem::create_directories(directory);
-        if (file.saveAs(temporary) != 0) throw std::runtime_error("save failed");
-        std::filesystem::rename(temporary, target);
-        if (coverIndex < files.size())
-        {
-            if (files[coverIndex].saveAs(coverTemporary) != 0)
-                throw std::runtime_error("cover save failed");
-            std::filesystem::rename(coverTemporary, coverTarget);
-        }
         GroupResourceModel resource;
         resource.setGroupId(groupId); resource.setResourceType(type);
         resource.setOriginalName(originalName); resource.setStoredName(storedName);
@@ -203,6 +201,7 @@ void GroupResourceController::upload(const drogon::HttpRequestPtr& req,
         resource.setMimeType(mime); resource.setFileSize(size);
         resource.setUploaderId(userName); resource.setCreatedAt(now);
         if (!GroupResourceDao().insert(resource)) throw std::runtime_error("database insert failed");
+        inserted = true;
         Json::Value value; value["code"] = 100; value["data"] = toJson(resource, userName, false);
         if (type == 2 && mime.rfind("image/", 0) == 0) api::warmPreview(target, 320);
         callback(drogon::HttpResponse::newHttpJsonResponse(value));
@@ -210,10 +209,8 @@ void GroupResourceController::upload(const drogon::HttpRequestPtr& req,
     catch (const std::exception& error)
     {
         std::error_code ignored;
-        std::filesystem::remove(temporary, ignored);
-        std::filesystem::remove(target, ignored);
-        if (!coverTemporary.empty()) std::filesystem::remove(coverTemporary, ignored);
-        if (!coverTarget.empty()) std::filesystem::remove(coverTarget, ignored);
+        if (!inserted) for (const auto& path : saved.files)
+            std::filesystem::remove(path, ignored);
         Logger::GetInstance().error(std::string("group resource upload failed: ") + error.what());
         callback(reply(500, "Upload failed", drogon::k500InternalServerError));
     }
@@ -246,8 +243,8 @@ void GroupResourceController::download(const drogon::HttpRequestPtr& req,
     {
         const auto resource = GroupResourceDao().get(resourceId);
         if (!resource || !GroupMemberDao().isUserInGroup(resource->getGroupId(), userName)) { callback(reply(404, "Resource not found", drogon::k404NotFound)); return; }
-        const auto path = kResourceRoot / std::to_string(resource->getGroupId()) / resource->getStoredName();
-        if (!std::filesystem::is_regular_file(path)) { callback(reply(404, "Resource file not found", drogon::k404NotFound)); return; }
+        const auto path = media::storage().find(kResourceRoot / std::to_string(resource->getGroupId()) / resource->getStoredName());
+        if (path.empty() || !std::filesystem::is_regular_file(path)) { callback(reply(404, "Resource file not found", drogon::k404NotFound)); return; }
         if (req->getParameter("thumb") == "1" && resource->getMimeType().rfind("image/", 0) == 0)
         {
             api::serveImage(req, path, resource->getMimeType(), std::move(callback));
@@ -275,9 +272,8 @@ void GroupResourceController::cover(const drogon::HttpRequestPtr& req,
         {
             callback(reply(404, "Cover not found", drogon::k404NotFound)); return;
         }
-        const auto path = kResourceRoot / std::to_string(resource->getGroupId()) /
-            resource->getCoverStoredName();
-        if (!std::filesystem::is_regular_file(path))
+        const auto path = media::storage().find(kResourceRoot / std::to_string(resource->getGroupId()) / resource->getCoverStoredName());
+        if (path.empty() || !std::filesystem::is_regular_file(path))
         {
             callback(reply(404, "Cover file not found", drogon::k404NotFound)); return;
         }
@@ -333,24 +329,25 @@ void GroupResourceController::uploadCover(const drogon::HttpRequestPtr& req,
             std::to_string(sequence.fetch_add(1)) + ".cover.jpg";
         const auto directory = kResourceRoot /
             std::to_string(resource->getGroupId());
-        const auto target = directory / storedName;
-        const auto temporary = target.string() + ".uploading";
-        std::filesystem::create_directories(directory);
-        if (cover.saveAs(temporary) != 0)
-            throw std::runtime_error("cover save failed");
-        std::filesystem::rename(temporary, target);
-        if (!GroupResourceDao().updateCover(resourceId, storedName))
-        {
+        const auto saved = media::storage().save({{directory / storedName,cover.fileContent()}});
+        if (saved.outcome == media::Outcome::full) {
+            callback(reply(507, media::fullMessage, drogon::k507InsufficientStorage)); return;
+        }
+        if (saved.outcome != media::Outcome::saved) throw std::runtime_error("cover save failed");
+        try {
+            if (!GroupResourceDao().updateCover(resourceId, storedName))
+                throw std::runtime_error("cover database update failed");
+        } catch (...) {
             std::error_code ignored;
-            std::filesystem::remove(target, ignored);
-            throw std::runtime_error("cover database update failed");
+            std::filesystem::remove(saved.files.front(), ignored);
+            throw;
         }
         const auto previousCover = resource->getCoverStoredName();
         resource->setCoverStoredName(storedName);
         if (!previousCover.empty() && previousCover != storedName)
         {
             std::error_code ignored;
-            std::filesystem::remove(directory / previousCover, ignored);
+            std::filesystem::remove(media::storage().find(directory / previousCover), ignored);
         }
         Json::Value value;
         value["code"] = 100;
@@ -381,12 +378,11 @@ void GroupResourceController::remove(const drogon::HttpRequestPtr& req,
         if (!role || (operatorId != resource->getUploaderId() && *role < 1)) { callback(reply(403, "No permission to delete", drogon::k403Forbidden)); return; }
         if (!GroupResourceDao().markDeleted(resourceId, operatorId, Logger::GetInstance().getcurrentTime())) { callback(reply(409, "Already deleted", drogon::k409Conflict)); return; }
         std::error_code ignored;
-        const auto source = kResourceRoot / std::to_string(resource->getGroupId()) / resource->getStoredName();
+        const auto source = media::storage().find(kResourceRoot / std::to_string(resource->getGroupId()) / resource->getStoredName());
         std::filesystem::remove(source, ignored);
-        if (resource->getMimeType().rfind("image/", 0) == 0) api::thumbnail::erase(source);
+        if (!source.empty() && resource->getMimeType().rfind("image/", 0) == 0) api::thumbnail::erase(source);
         if (!resource->getCoverStoredName().empty())
-            std::filesystem::remove(kResourceRoot / std::to_string(resource->getGroupId()) /
-                resource->getCoverStoredName(), ignored);
+            std::filesystem::remove(media::storage().find(kResourceRoot / std::to_string(resource->getGroupId()) / resource->getCoverStoredName()), ignored);
         callback(reply(100, "success"));
     }
     catch (...) { callback(reply(500, "Delete failed", drogon::k500InternalServerError)); }

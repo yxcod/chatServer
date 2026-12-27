@@ -1,5 +1,6 @@
 #include "FilesController.h"
 #include "FileService.h"
+#include "MediaStorage.h"
 #include "ImageThumbnail.h"
 #include <trantor/utils/ConcurrentTaskQueue.h>
 #include <json/json.h>
@@ -14,10 +15,10 @@ namespace {
 	constexpr std::size_t kMaxVideoBytes = 300ULL * 1024 * 1024;
 	constexpr std::size_t kMaxAudioBytes = 10ULL * 1024 * 1024;
 	constexpr std::size_t kMaxChatFileBytes = 300ULL * 1024 * 1024;
-	const std::filesystem::path kImageRoot = "./imageData";
-	const std::filesystem::path kVideoRoot = "./videoData";
-	const std::filesystem::path kAudioRoot = "./audioData";
-	const std::filesystem::path kChatFileRoot = "./fileData";
+	const std::filesystem::path kImageRoot = "imageData";
+	const std::filesystem::path kVideoRoot = "videoData";
+	const std::filesystem::path kAudioRoot = "audioData";
+	const std::filesystem::path kChatFileRoot = "fileData";
 
 	bool isSafePathSegment(const std::string& value) {
 		if (value.empty() || value == "." || value == ".." || value.size() > 180) {
@@ -94,7 +95,7 @@ namespace {
 		const std::string& range, const std::string& ifRange) {
 		using namespace drogon;
 		const auto version = api::thumbnail::version(path);
-		privacy = privacy || api::thumbnail::isPrivate(version);
+		privacy = privacy || api::thumbnail::isPrivate(version, path);
 		const auto etag = api::thumbnail::validator(version, side);
 		HttpResponsePtr response;
 		if (!privacy && validator == etag) {
@@ -157,9 +158,26 @@ namespace {
                         std::filesystem::remove(destination,ec);
                 } catch (...) { return; }
             }
-            if (!ec) api::thumbnail::forgetPrivate(tag);
+            if (!ec) api::thumbnail::forgetPrivate(tag, destination);
         });
 	}
+    std::filesystem::path storeUpload(const drogon::HttpRequestPtr& req,
+        const std::filesystem::path& logical, std::string_view bytes,
+        const std::function<void(const drogon::HttpResponsePtr&)>& callback) {
+        const bool privacy = req->getParameter("privacy") == "1";
+        const auto saved = media::storage().save({{logical, bytes}},
+            privacy ? media::Storage::Protect(api::thumbnail::markPrivate) : media::Storage::Protect{});
+        if (saved.outcome == media::Outcome::saved) {
+            schedulePrivacyUploadCleanup(req, saved.files.front());
+            return saved.files.front();
+        }
+        if (saved.outcome == media::Outcome::full)
+            callback(jsonResponse(507, media::fullMessage, drogon::k507InsufficientStorage));
+        else if (saved.outcome == media::Outcome::conflict)
+            callback(jsonResponse(409, "Media name already in use", drogon::k409Conflict));
+        else callback(jsonResponse(500, "Media save failed", drogon::k500InternalServerError));
+        return {};
+    }
 }
 
 namespace api {
@@ -323,14 +341,13 @@ namespace api {
 			return;
 		}
 
-		auto fileDir = (kImageRoot / ownerId).string();
-		auto filePathOpt = FileService::getFilePath(fileDir, fileName);
-		if (!filePathOpt.has_value()) {
+		const auto filePath = req->attributes()->get<std::filesystem::path>("authorized-media");
+		if (filePath.empty()) {
 			callback(jsonResponse(404, "File not found", drogon::k404NotFound));
 			return;
 		}
 
-		const std::filesystem::path filePath(filePathOpt.value());
+
 		std::ifstream input(filePath, std::ios::binary);
 		char header[16]{};
 		input.read(header, sizeof(header));
@@ -391,7 +408,7 @@ namespace api {
 			previewWorker().runTaskInQueue([path, side] {
 				try {
 					const auto tag = thumbnail::version(path);
-					if (!thumbnail::isPrivate(tag)) thumbnail::jpeg(path, tag, false, side);
+					if (!thumbnail::isPrivate(tag, path)) thumbnail::jpeg(path, tag, false, side);
 				} catch (...) {} // Replacement, expiry or cache failure is harmless.
 			});
 		} catch (...) {}
@@ -440,59 +457,9 @@ namespace api {
 				return;
 			}
 
-			const auto ownerDir = kImageRoot / ownerId;
-			std::error_code directoryError;
-			std::filesystem::create_directories(ownerDir, directoryError);
-			if (directoryError) {
-				callback(jsonResponse(103, "Failed to create image directory", drogon::k500InternalServerError));
-				return;
-			}
-
-			const auto destination = ownerDir / requestedName;
-			const auto temporary = ownerDir / (requestedName + ".uploading");
-			int ret = uploadedFile.saveAs(temporary.string());
-
-			if (ret != 0) {
-				callback(jsonResponse(103, "Failed to save image", drogon::k500InternalServerError));
-				return;
-			}
-
-			const bool privacy = req->getParameter("privacy") == "1";
-			std::string privateTag;
-			if (privacy) {
-				// Mark before publishing the file, including private video covers.
-				try { privateTag = thumbnail::version(temporary); } catch (...) {}
-				if (privateTag.empty() || !thumbnail::markPrivate(temporary)) {
-					std::error_code ignored;
-					std::filesystem::remove(temporary, ignored);
-					callback(jsonResponse(103, "Failed to protect private image", drogon::k500InternalServerError));
-					return;
-				}
-			}
-			std::error_code renameError;
-			std::filesystem::rename(temporary, destination, renameError);
-			if (renameError) {
-				if (privacy) thumbnail::forgetPrivate(privateTag);
-				std::error_code removeError;
-				std::filesystem::remove(temporary, removeError);
-				callback(jsonResponse(103, "Failed to finalize image", drogon::k500InternalServerError));
-				return;
-			}
-			if (privacy) {
-				drogon::app().getLoop()->runAfter(300, [destination, privateTag]() {
-					std::error_code ec;
-					if (std::filesystem::exists(destination, ec)) {
-						try {
-							if (thumbnail::version(destination) == privateTag)
-								std::filesystem::remove(destination, ec);
-						} catch (...) { return; }
-					}
-					if (!ec) thumbnail::forgetPrivate(privateTag);
-				});
-			} else {
-				warmPreview(destination, thumbnail::uploadSide(requestedName));
-			}
-
+			const auto saved = storeUpload(req, kImageRoot / ownerId / requestedName, uploadedFile.fileContent(), callback);
+			if (saved.empty()) return;
+			if (req->getParameter("privacy") != "1") warmPreview(saved, thumbnail::uploadSide(requestedName));
 			Json::Value json;
 			json["code"] = 100;
 			json["message"] = "File uploaded successfully";
@@ -517,14 +484,13 @@ namespace api {
 			return;
 		}
 
-		const auto filePath = FileService::getFilePath(
-			(kVideoRoot / ownerId).string(), videoName);
-		if (!filePath) {
+		const auto filePath = req->attributes()->get<std::filesystem::path>("authorized-media").string();
+		if (filePath.empty()) {
 			callback(jsonResponse(404, "Video not found", drogon::k404NotFound));
 			return;
 		}
 
-		std::ifstream input(*filePath, std::ios::binary);
+		std::ifstream input(filePath, std::ios::binary);
 		char header[16]{};
 		input.read(header, sizeof(header));
 		const auto mime = detectVideoMime(
@@ -538,7 +504,7 @@ namespace api {
 		// 传入原始请求后 Drogon 会用 sendfile 和 Range 响应按需传输，
 		// 不会把整个视频加载到服务端内存。
 		auto response = HttpResponse::newFileResponse(
-			*filePath, "", drogon::CT_CUSTOM, mime, req);
+			filePath, "", drogon::CT_CUSTOM, mime, req);
 		response->addHeader("Accept-Ranges", "bytes");
 		response->addHeader("Cache-Control", (req->attributes()->get<bool>("private-media") || req->getParameter("privacy") == "1")
 			? "no-store, max-age=0" : "private, max-age=31536000, immutable");
@@ -586,36 +552,8 @@ namespace api {
 			return;
 		}
 
-		const auto ownerDir = kVideoRoot / ownerId;
-		std::error_code directoryError;
-		std::filesystem::create_directories(ownerDir, directoryError);
-		if (directoryError) {
-			callback(jsonResponse(103, "Failed to create video directory", drogon::k500InternalServerError));
-			return;
-		}
-
-		const auto destination = ownerDir / requestedName;
-		const auto temporary = ownerDir / (requestedName + ".uploading");
-		if (video.saveAs(temporary.string()) != 0) {
-			callback(jsonResponse(103, "Failed to save video", drogon::k500InternalServerError));
-			return;
-		}
-        if (req->getParameter("privacy") == "1" && !thumbnail::markPrivate(temporary)) {
-            std::error_code ignored;
-            std::filesystem::remove(temporary, ignored);
-            callback(jsonResponse(103, "Failed to protect private upload", drogon::k500InternalServerError));
-            return;
-        }
-		std::error_code renameError;
-		std::filesystem::rename(temporary, destination, renameError);
-		if (renameError) {
-			std::error_code removeError;
-			std::filesystem::remove(temporary, removeError);
-			callback(jsonResponse(103, "Failed to finalize video", drogon::k500InternalServerError));
-			return;
-		}
-		schedulePrivacyUploadCleanup(req, destination);
-
+		const auto saved = storeUpload(req, kVideoRoot / ownerId / requestedName, video.fileContent(), callback);
+		if (saved.empty()) return;
 		Json::Value json;
 		json["code"] = 100;
 		json["message"] = "Video uploaded successfully";
@@ -636,13 +574,12 @@ namespace api {
 			callback(jsonResponse(400, "Invalid audio path", drogon::k400BadRequest));
 			return;
 		}
-		const auto filePath = FileService::getFilePath(
-			(kAudioRoot / ownerId).string(), audioName);
-		if (!filePath) {
+		const auto filePath = req->attributes()->get<std::filesystem::path>("authorized-media").string();
+		if (filePath.empty()) {
 			callback(jsonResponse(404, "Audio not found", drogon::k404NotFound));
 			return;
 		}
-		std::ifstream input(*filePath, std::ios::binary);
+		std::ifstream input(filePath, std::ios::binary);
 		char header[16]{};
 		input.read(header, sizeof(header));
 		const auto mime = detectAudioMime(
@@ -653,7 +590,7 @@ namespace api {
 			return;
 		}
 		auto response = HttpResponse::newFileResponse(
-			*filePath, "", drogon::CT_CUSTOM, mime, req);
+			filePath, "", drogon::CT_CUSTOM, mime, req);
 		response->addHeader("Accept-Ranges", "bytes");
 		response->addHeader("Cache-Control", (req->attributes()->get<bool>("private-media") || req->getParameter("privacy") == "1")
 			? "no-store, max-age=0" : "private, max-age=31536000, immutable");
@@ -698,34 +635,8 @@ namespace api {
 			callback(jsonResponse(108, "Only M4A/AAC audio is supported", drogon::k415UnsupportedMediaType));
 			return;
 		}
-		const auto ownerDir = kAudioRoot / ownerId;
-		std::error_code directoryError;
-		std::filesystem::create_directories(ownerDir, directoryError);
-		if (directoryError) {
-			callback(jsonResponse(103, "Failed to create audio directory", drogon::k500InternalServerError));
-			return;
-		}
-		const auto destination = ownerDir / requestedName;
-		const auto temporary = ownerDir / (requestedName + ".uploading");
-		if (audio.saveAs(temporary.string()) != 0) {
-			callback(jsonResponse(103, "Failed to save audio", drogon::k500InternalServerError));
-			return;
-		}
-        if (req->getParameter("privacy") == "1" && !thumbnail::markPrivate(temporary)) {
-            std::error_code ignored;
-            std::filesystem::remove(temporary, ignored);
-            callback(jsonResponse(103, "Failed to protect private upload", drogon::k500InternalServerError));
-            return;
-        }
-		std::error_code renameError;
-		std::filesystem::rename(temporary, destination, renameError);
-		if (renameError) {
-			std::error_code removeError;
-			std::filesystem::remove(temporary, removeError);
-			callback(jsonResponse(103, "Failed to finalize audio", drogon::k500InternalServerError));
-			return;
-		}
-		schedulePrivacyUploadCleanup(req, destination);
+		const auto saved = storeUpload(req, kAudioRoot / ownerId / requestedName, audio.fileContent(), callback);
+		if (saved.empty()) return;
 		Json::Value json;
 		json["code"] = 100;
 		json["message"] = "Audio uploaded successfully";
@@ -746,13 +657,12 @@ namespace api {
 			callback(jsonResponse(400, "Invalid file path", drogon::k400BadRequest));
 			return;
 		}
-		const auto filePath = FileService::getFilePath(
-			(kChatFileRoot / ownerId).string(), fileName);
-		if (!filePath) {
+		const auto filePath = req->attributes()->get<std::filesystem::path>("authorized-media").string();
+		if (filePath.empty()) {
 			callback(jsonResponse(404, "File not found", drogon::k404NotFound));
 			return;
 		}
-		auto response = HttpResponse::newFileResponse(*filePath);
+		auto response = HttpResponse::newFileResponse(filePath);
 		response->setContentTypeCode(drogon::CT_APPLICATION_OCTET_STREAM);
 		response->addHeader("Accept-Ranges", "bytes");
 		response->addHeader("Cache-Control", (req->attributes()->get<bool>("private-media") || req->getParameter("privacy") == "1")
@@ -794,35 +704,8 @@ namespace api {
 			return;
 		}
 
-		const auto ownerDir = kChatFileRoot / ownerId;
-		std::error_code directoryError;
-		std::filesystem::create_directories(ownerDir, directoryError);
-		if (directoryError) {
-			callback(jsonResponse(103, "Failed to create file directory", drogon::k500InternalServerError));
-			return;
-		}
-		const auto destination = ownerDir / requestedName;
-		const auto temporary = ownerDir / (requestedName + ".uploading");
-		if (file.saveAs(temporary.string()) != 0) {
-			callback(jsonResponse(103, "Failed to save file", drogon::k500InternalServerError));
-			return;
-		}
-        if (req->getParameter("privacy") == "1" && !thumbnail::markPrivate(temporary)) {
-            std::error_code ignored;
-            std::filesystem::remove(temporary, ignored);
-            callback(jsonResponse(103, "Failed to protect private upload", drogon::k500InternalServerError));
-            return;
-        }
-		std::error_code renameError;
-		std::filesystem::rename(temporary, destination, renameError);
-		if (renameError) {
-			std::error_code removeError;
-			std::filesystem::remove(temporary, removeError);
-			callback(jsonResponse(103, "Failed to finalize file", drogon::k500InternalServerError));
-			return;
-		}
-		schedulePrivacyUploadCleanup(req, destination);
-
+		const auto saved = storeUpload(req, kChatFileRoot / ownerId / requestedName, file.fileContent(), callback);
+		if (saved.empty()) return;
 		Json::Value json;
 		json["code"] = 100;
 		json["message"] = "File uploaded successfully";

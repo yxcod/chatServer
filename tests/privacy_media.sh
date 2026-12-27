@@ -4,6 +4,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cat > "$tmp/check.cpp" <<'CPP'
 #include <cassert>
+#include "MediaStorage.h"
 #include <filesystem>
 #include <string>
 #include <fstream>
@@ -27,6 +28,6 @@ int main(){
  assert(fs::exists("imageData/test/keep.jpg"));
 }
 CPP
+c++ -std=c++17 -I. -I/opt/homebrew/include -L/opt/homebrew/lib "$tmp/check.cpp" MediaStorage.cpp -ljsoncpp -o "$tmp/check"
 cd "$tmp"
-c++ -std=c++17 check.cpp -o check
 ./check

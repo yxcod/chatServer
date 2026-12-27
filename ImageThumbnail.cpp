@@ -188,12 +188,21 @@ namespace {
 namespace fs = std::filesystem;
 constexpr unsigned sizes[] = {128, 320, 448, 960};
 constexpr unsigned maxEntry = 128 * 1024;
-const fs::path root = "./.bigchat-previews-v2";
+// Sidecars must follow the source volume, including for .uploading files.
+// Existing media under the original working directory keeps its old markers.
+fs::path previewRoot(const fs::path& path) {
+    const auto owner = path.parent_path();
+    const auto category = owner.parent_path();
+    const auto base = category.parent_path();
+    if (!base.empty() && base.filename().string().rfind("BigChatMedia-",0)==0)
+        return base / ".bigchat-previews-v2";
+    return "./.bigchat-previews-v2";
+}
 std::mutex diskMutex;
 
-fs::path marker(const std::string& tag) {
+fs::path marker(const std::string& tag, const fs::path& source) {
     // Version is generated locally from file size and mtime, never a URL.
-    return root / (tag.substr(1, tag.size()-2) + ".private");
+    return previewRoot(source) / (tag.substr(1, tag.size()-2) + ".private");
 }
 
 std::string identity(const fs::path& path, unsigned side) {
@@ -202,15 +211,15 @@ std::string identity(const fs::path& path, unsigned side) {
 
 // Fixed slots avoid a directory scan, an unbounded index or a cleanup thread.
 // Collisions only evict an entry. Always compare the full key before use.
-fs::path slot(const std::string& id) {
+fs::path slot(const std::string& id, const fs::path& path) {
     std::uint32_t hash = 2166136261u;
     for (unsigned char c : id) hash = (hash ^ c) * 16777619u;
-    return root / (std::to_string(hash % 16384) + ".bcp");
+    return previewRoot(path) / (std::to_string(hash % 16384) + ".bcp");
 }
 
-std::string readDisk(const std::string& id, const std::string& tag) {
+std::string readDisk(const fs::path& path, const std::string& id, const std::string& tag) {
     std::lock_guard<std::mutex> lock(diskMutex);
-    std::ifstream file(slot(id), std::ios::binary | std::ios::ate);
+    std::ifstream file(slot(id,path), std::ios::binary | std::ios::ate);
     if (!file) return {};
     const auto length = static_cast<std::streamoff>(file.tellg());
     const auto key = id + tag + "\n";
@@ -226,11 +235,14 @@ void saveDisk(const fs::path& path, const std::string& id, const std::string& ta
               const std::string& bytes) {
     if (id.size()+tag.size()+1+bytes.size() > maxEntry) return;
     std::lock_guard<std::mutex> lock(diskMutex);
-    if (version(path) != tag || isPrivate(tag)) return;
+    if (version(path) != tag || isPrivate(tag,path)) return;
     std::error_code ec;
+    const auto root = previewRoot(path);
+    const auto free = fs::space(path.parent_path().empty()?fs::path("."):path.parent_path(),ec);
+    if (ec || free.available < 10ULL*1024*1024*1024 + maxEntry) return;
     fs::create_directories(root, ec);
     if (ec) return;
-    const auto target = slot(id);
+    const auto target = slot(id,path);
     const auto temp = root / "pending.tmp";
     std::ofstream file(temp, std::ios::binary | std::ios::trunc);
     if (!file) return;
@@ -287,18 +299,18 @@ std::optional<ByteRange> rangeFor(std::size_t total, const std::string& range,
 
 bool markPrivate(const fs::path& path) noexcept {
     try {
-        fs::create_directories(root);
-        return std::ofstream(marker(version(path)), std::ios::binary).good();
+        fs::create_directories(previewRoot(path));
+        return std::ofstream(marker(version(path),path), std::ios::binary).good();
     } catch (...) { return false; }
 }
 
-bool isPrivate(const std::string& sourceVersion) {
+bool isPrivate(const std::string& sourceVersion, const fs::path& source) {
     std::error_code ec;
-    return fs::exists(marker(sourceVersion), ec) || ec;
+    return fs::exists(marker(sourceVersion,source), ec) || ec;
 }
 
-void forgetPrivate(const std::string& sourceVersion) noexcept {
-    try { fs::remove(marker(sourceVersion)); } catch (...) {}
+void forgetPrivate(const std::string& sourceVersion, const fs::path& source) noexcept {
+    try { fs::remove(marker(sourceVersion,source)); } catch (...) {}
 }
 
 void erase(const fs::path& path) noexcept {
@@ -306,7 +318,7 @@ void erase(const fs::path& path) noexcept {
         std::lock_guard<std::mutex> lock(diskMutex);
         for (unsigned size : sizes) {
             const auto id = identity(path, size);
-            const auto target = slot(id);
+            const auto target = slot(id,path);
             std::ifstream file(target, std::ios::binary);
             std::string prefix(id.size(), '\0');
             if (file.read(prefix.data(), prefix.size()) && prefix == id) {
@@ -323,14 +335,14 @@ std::string jpeg(const fs::path& path, const std::string& sourceEtag,
     thread_local std::deque<Entry> cache;
     thread_local size_t cachedBytes = 0;
     side = sideFor(std::to_string(side));
-    if (privacy || isPrivate(sourceEtag)) {
+    if (privacy || isPrivate(sourceEtag,path)) {
         auto bytes = render(path, side);
         return bytes.size() < fs::file_size(path) ? bytes : std::string{};
     }
     const auto id = identity(path, side);
     for (const auto& item : cache)
         if (item.id == id && item.tag == sourceEtag) return item.bytes;
-    auto bytes = readDisk(id, sourceEtag);
+    auto bytes = readDisk(path,id, sourceEtag);
     if (bytes.empty()) {
         bytes = render(path, side);
         if (bytes.empty() || bytes.size() >= fs::file_size(path)) return {};

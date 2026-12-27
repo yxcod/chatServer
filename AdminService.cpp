@@ -4,6 +4,7 @@
 #include "AdminService.h"
 #include "AccessPolicy.h"
 #include "MediaAccessDao.h"
+#include "MediaStorage.h"
 #include "ImageThumbnail.h"
 #include "UserLoginService.h"
 #include "GroupMemberDao.h"
@@ -427,6 +428,12 @@ void handle(const Value &q, const std::string &cookie, const Callback &cb)
     }
     if (action == "recovery" || action == "me" || action == "pulse" || action == "overview")
     {
+        const auto store = media::storage().status();
+        out["mediaDisk"] = store.active;
+        out["mediaAvailable"] = Json::UInt64(store.available);
+        out["mediaBlocked"] = store.blocked;
+        out["mediaSpoolLow"] = store.spoolLow;
+        out["mediaOffline"] = store.missing;
         // Keep the existing dashboard available during a staged database rollout.
         try { out["reportCount"] = AdminDao::pendingReports(); }
         catch (const sql::SQLException &error) {
@@ -612,9 +619,10 @@ bool allowMedia(const drogon::HttpRequestPtr& req, const std::string& actor,
 {
     if (!access_policy::safeSegment(owner) || !access_policy::safeSegment(name)) return false;
     static const char* roots[] = {"./imageData", "./audioData", "./videoData", "./fileData"};
-    const auto file = std::filesystem::path(roots[kind-2]) / owner / name;
-    if (!std::filesystem::is_regular_file(file)) return false;
-    if (api::thumbnail::isPrivate(api::thumbnail::version(file))) {
+    const auto file = media::storage().find(std::filesystem::path(roots[kind-2]) / owner / name);
+    if (file.empty()) return false;
+    req->attributes()->insert("authorized-media", file);
+    if (api::thumbnail::isPrivate(api::thumbnail::version(file),file)) {
         if (!ChatWSServer::mayReadPrivate(actor,owner,name,kind)) return false;
         req->attributes()->insert("private-media", true);
         return true;
@@ -679,6 +687,30 @@ void install()
     if (safety.phase != 0) safetyGate.close();
     publishSafety();
     using namespace drogon;
+    (void)media::storage(); // Outlive the monitoring thread during shutdown.
+    static trantor::EventLoopThread storageWorker("media-monitor");
+    storageWorker.run();
+    auto checkStorage = [] {
+        try {
+            media::storage().monitor([](const media::Event& e) {
+                AdminDao::event({"",e.kind,"ChatServer","",e.reason,static_cast<Millis>(e.time)});
+            });
+        } catch (...) { LOG_ERROR << "Media volume check or audit failed; retry scheduled"; }
+    };
+    storageWorker.getLoop()->queueInLoop(checkStorage);
+    storageWorker.getLoop()->runEvery(15.0,checkStorage);
+    app().registerHandler("/api/media/capacity", [](const HttpRequestPtr& req, Callback&& cb) {
+        const auto data = req->getJsonObject();
+        if (!data || !data->isObject() || !(*data)["bytes"].isUInt64() ||
+            (*data)["bytes"].asUInt64() > 302ULL*1024*1024) {
+            reply(cb,400,Value()); return;
+        }
+        const bool ok = media::storage().canReceive((*data)["bytes"].asUInt64());
+        Value result;
+        result["code"] = ok ? 100 : 507;
+        if (!ok) result["message"] = media::fullMessage;
+        reply(cb,ok ? 200 : 507,result);
+    }, {Post});
     static trantor::EventLoopThread settlement;
     settlement.run();
     auto expirePoints = [] {

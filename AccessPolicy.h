@@ -55,6 +55,7 @@ inline bool protectedRoute(View path) {
         "/api/group/updateGroupMemberInfo",
         "/api/image/download",
         "/api/image/upload",
+        "/api/media/capacity",
         "/api/location/clear",
         "/api/location/distance",
         "/api/location/update",

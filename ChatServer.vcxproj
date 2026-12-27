@@ -166,6 +166,9 @@
     <ClCompile Include="EncryptUtil.cpp" />
     <ClCompile Include="FilesController.cpp" />
     <ClCompile Include="ImageThumbnail.cpp" />
+    <ClCompile Include="MediaStorage.cpp">
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
     <ClCompile Include="FileService.cpp" />
     <ClCompile Include="FriendRelationDao.cpp">
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
@@ -306,6 +309,7 @@
     <ClInclude Include="Mahjong.h" />
     <ClInclude Include="Arena.h" />
     <ClInclude Include="GroupResourceModel.h" />
+    <ClInclude Include="MediaStorage.h" />
     <ClInclude Include="FileService.h" />
     <ClInclude Include="FriendController.h" />
     <ClInclude Include="FriendRelationDao.h" />

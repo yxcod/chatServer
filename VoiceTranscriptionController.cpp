@@ -16,7 +16,7 @@
 #include "VoiceTranscriptionDao.h"
 
 namespace {
-const std::filesystem::path kAudioRoot = "./audioData";
+
 
 drogon::HttpResponsePtr jsonResponse(
     int code,
@@ -126,7 +126,7 @@ void VoiceTranscriptionController::transcribe(
         return;
     }
 
-    const auto data = readAudio(kAudioRoot / ownerId / audioName);
+    const auto data = readAudio(request->attributes()->get<std::filesystem::path>("authorized-media"));
     if (!data) {
         callback(jsonResponse(404, "Audio not found or invalid", drogon::k404NotFound));
         return;

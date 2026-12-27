@@ -19,8 +19,8 @@ std::optional<ByteRange> rangeFor(std::size_t total, const std::string& range,
 
 // Uploaded private media stays private even if a download omits its flag.
 bool markPrivate(const std::filesystem::path& path) noexcept;
-bool isPrivate(const std::string& sourceVersion);
-void forgetPrivate(const std::string& sourceVersion) noexcept;
+bool isPrivate(const std::string& sourceVersion, const std::filesystem::path& source = {});
+void forgetPrivate(const std::string& sourceVersion, const std::filesystem::path& source = {}) noexcept;
 void erase(const std::filesystem::path& path) noexcept;
 
 // On the preview worker only. An empty result means serve the original.

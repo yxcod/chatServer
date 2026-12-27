@@ -45,7 +45,14 @@ export type Report = {
   reason: string
   expires: number
 }
-export type Pending = SafetyState & { reportCount?: number; pendingCount: number; latestAccount?: string }
+export type MediaStatus = {
+  mediaDisk?: string
+  mediaAvailable?: number
+  mediaBlocked?: boolean
+  mediaSpoolLow?: boolean
+  mediaOffline?: number
+}
+export type Pending = SafetyState & MediaStatus & { reportCount?: number; pendingCount: number; latestAccount?: string }
 export type Recovery = { id: string; account: string; expires: number }
 export type Stats = Pending & {
   total: number
@@ -117,6 +124,9 @@ const dateFormat = new Intl.DateTimeFormat('zh-CN', {
 export const date = (ms: number) => (ms ? dateFormat.format(ms).replaceAll('/', '-') : '暂无记录')
 export const stateName = (state: number) => ['正常', '已封禁', '已注销'][state] ?? '未知'
 export const labels: Record<string, string> = {
+  mediaSwitch: '媒体切盘',
+  mediaFull: '媒体存储预警',
+  mediaReady: '媒体写入恢复',
   grant: '官网分发',
   deduct: '官网扣除',
   safetyStart: '开启安全模式',

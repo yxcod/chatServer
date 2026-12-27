@@ -1,3 +1,4 @@
+#include "MediaStorage.h"
 #include "Logger.h"
 #include "CrashHandler.h"
 
@@ -77,6 +78,9 @@ void Logger::initService()
     try
     {
         drogon::app().addListener("0.0.0.0", 5555);
+        const auto spool = media::storage().start();
+        if (spool != std::filesystem::current_path())
+            drogon::app().setUploadPath((spool / "uploads").string());
         // 为 300MB 视频预留少量 multipart 边界开销；控制器仍严格限制
         // 单个视频文件不得超过 300MB。超过内存阈值的请求体由 Drogon
         // 写入临时文件，避免上传时长期占用同等大小的内存。
@@ -257,25 +261,7 @@ std::string Logger::removeFromJoined(const std::string& joined, const std::strin
 
 void Logger::createDataDirectories(const std::string& name) const
 {
-    namespace fs = std::filesystem;
-
-    // 当前工作目录
-    const fs::path base = fs::current_path();
-
-    const fs::path imageBase = base / "imageData";
-    const fs::path videoBase = base / "videoData";
-    const fs::path fileBase = base / "fileData";
-    const fs::path groupResourceBase = base / "groupResourceData";
-
-    // 先确保三个基础目录存在（不存在就创建）
-    fs::create_directories(imageBase);
-    fs::create_directories(videoBase);
-    fs::create_directories(fileBase);
-    fs::create_directories(groupResourceBase);
-
-    // 在每个基础目录下创建以 name 命名的子目录（已存在不会报错）
-    fs::create_directories(imageBase / name);
-    fs::create_directories(videoBase / name);
-    fs::create_directories(fileBase / name);
-    
+    // Directories are created lazily on the selected volume by Storage::save.
+    // Do not make registration or group creation depend on media capacity.
+    (void)name;
 }

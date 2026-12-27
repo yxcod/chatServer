@@ -178,6 +178,9 @@
     <ClInclude Include="ImageThumbnail.h">
       <Filter>源文件\Control</Filter>
     </ClInclude>
+    <ClInclude Include="MediaStorage.h">
+      <Filter>源文件\Service</Filter>
+    </ClInclude>
     <ClInclude Include="FileService.h">
       <Filter>源文件\Service</Filter>
     </ClInclude>
@@ -360,6 +363,9 @@
     </ClCompile>
     <ClCompile Include="ImageThumbnail.cpp">
       <Filter>源文件\Control</Filter>
+    </ClCompile>
+    <ClCompile Include="MediaStorage.cpp">
+      <Filter>源文件\Service</Filter>
     </ClCompile>
     <ClCompile Include="FileService.cpp">
       <Filter>源文件\Service</Filter>

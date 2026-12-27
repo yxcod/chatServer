@@ -145,12 +145,14 @@ function safetyBusy(value: boolean) {
 }
 const pending = ref<Pick<Pending, 'pendingCount' | 'latestAccount'>>({ pendingCount: 0 })
 const reports = ref<Report[]>([])
+const storage = ref<Pick<Pending, 'mediaBlocked' | 'mediaOffline' | 'mediaSpoolLow'>>({})
 const reportCount = ref(0)
 const review = ref<Report>()
 const recoveries = ref<Recovery[]>([])
 const revealed = ref<{ id: string; code: string }>()
 let hideTimer: number
 function updateNotice(data: Pending) {
+  if (data.mediaBlocked != null) storage.value = { mediaBlocked: data.mediaBlocked, mediaOffline: data.mediaOffline, mediaSpoolLow: data.mediaSpoolLow }
   if (data.reportCount != null) reportCount.value = data.reportCount
   if (data.phase != null) safetyChanged(data)
   pending.value = { pendingCount: data.pendingCount || 0, latestAccount: data.latestAccount }
@@ -197,6 +199,7 @@ function visibilityChanged() {
   else checkNotice()
 }
 function clear() {
+  storage.value = {}
   reportCount.value = 0
   security.value = undefined
   conceal()
@@ -566,6 +569,16 @@ onUnmounted(() => {
         <button v-if="reportCount && current !== 'reports'" class="notice" @click="go('reports')">
           <Flag :size="18" /><span>有 {{ reportCount }} 条举报待处理</span><ChevronRight :size="17" />
         </button>
+        <button v-if="storage.mediaBlocked || storage.mediaOffline" role="alert" class="notice safety-warning"
+          @click="go(current === 'monitor' ? 'audit' : 'monitor')">
+          <ShieldAlert :size="18" />
+          <span>{{ storage.mediaBlocked ? '媒体暂停写入 · 请检查磁盘空间和权限' :
+            '有 ' + storage.mediaOffline + ' 个媒体盘离线，部分历史文件暂时不可用' }}</span>
+          <ChevronRight :size="17" />
+        </button>
+        <div v-if="storage.mediaSpoolLow" class="alert" role="alert">
+          上传临时目录空间不足或已离线，大文件可能无法发送。请恢复暂存盘或释放空间。
+        </div>
         <h1>{{ title }}</h1>
         <p class="subtitle">{{ subtitles[current] }}</p>
         <div v-if="error && !selected" class="alert" role="alert">{{ error }}</div>
@@ -618,6 +631,17 @@ onUnmounted(() => {
             </section>
           </div>
           <section v-if="stat">
+            <template v-if="stat.mediaDisk">
+              <h3>媒体存储</h3>
+              <dl>
+                <dt>写入状态</dt><dd :class="{red:stat.mediaBlocked}">{{ stat.mediaBlocked ? '暂停上传' : '正常写入' }}</dd>
+                <dt>{{ stat.mediaBlocked ? '上次写入盘' : '当前写入盘' }}</dt><dd>{{ stat.mediaDisk }}</dd>
+                <dt>可用空间</dt><dd>{{ stat.mediaBlocked ? '—' : ((stat.mediaAvailable || 0) / 1073741824).toFixed(2) + ' GiB' }}</dd>
+                <dt>离线媒体盘</dt><dd>{{ stat.mediaOffline || 0 }}</dd>
+              </dl>
+              <p>每盘预留 10 GiB，空间不足时自动切换。历史文件保留在原盘。</p>
+              <button @click="go('audit')">查看切盘及预警日志</button>
+            </template>
             <h3>ChatServer 运行信息</h3>
             <dl>
               <dt>运行版本</dt>
@@ -628,7 +652,7 @@ onUnmounted(() => {
               <dd>{{ date(stat.started) }}</dd>
               <dt>在线账号</dt>
               <dd>{{ stat.online }}</dd>
-              <dt>剩余磁盘</dt>
+              <dt>工作盘剩余</dt>
               <dd>{{ stat.diskFree != null ? (stat.diskFree / 1073741824).toFixed(2) + ' GB' : '—' }}</dd>
             </dl>
             <p>CPU 需要两次采样。未获取到的指标显示为 —。</p>
@@ -759,7 +783,7 @@ onUnmounted(() => {
                   <td>{{ e.account || '—' }}</td>
                   <td
                     :class="{
-                      red: e.kind === 'denied' || e.kind === 'ban' || (e.kind === 'login' && e.code !== 100),
+                      red: e.kind === 'mediaFull' || e.kind === 'denied' || e.kind === 'ban' || (e.kind === 'login' && e.code !== 100),
                     }"
                   >
                     {{ result(e) }}

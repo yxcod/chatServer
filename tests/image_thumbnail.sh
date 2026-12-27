@@ -60,6 +60,14 @@ int main(int argc, char** argv) {
         }
         return files;
     };
+    const auto ext = fs::path("BigChatMedia-fixture") / "imageData" / "u" / "test.jpg";
+    fs::create_directories(ext.parent_path());
+    fs::copy_file("1024.png", ext);
+    const auto externalTag=version(ext);
+    assert(markPrivate(ext) && isPrivate(externalTag, ext) && !isPrivate(externalTag));
+    assert(!jpeg(ext,externalTag,false).empty() && entries().empty());
+    forgetPrivate(externalTag,ext);
+    assert(!isPrivate(externalTag,ext));
     assert(markPrivate("1024.png") && isPrivate(tag));
     assert(!jpeg("1024.png", tag, false).empty() && entries().empty());
     forgetPrivate(tag);

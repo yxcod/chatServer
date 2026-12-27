@@ -1,3 +1,4 @@
+#include "MediaStorage.h"
 #include "ChatManageController.h"
 #include "AdminService.h"
 #include <chrono>
@@ -342,12 +343,12 @@ void removePrivacyMedia(const PrivacyMessageState& state)
     }
     std::error_code ignored;
     std::filesystem::remove(
-        root / state.mediaOwnerId / state.mediaName, ignored);
+        media::storage().find(root / state.mediaOwnerId / state.mediaName), ignored);
     if (state.messageType == 4)
     {
         std::filesystem::remove(
-            std::filesystem::path("./imageData") / state.mediaOwnerId /
-                (state.mediaName + ".cover.jpg"), ignored);
+            media::storage().find(std::filesystem::path("./imageData") / state.mediaOwnerId /
+                (state.mediaName + ".cover.jpg")), ignored);
     }
 }
 
