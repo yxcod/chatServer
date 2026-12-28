@@ -104,10 +104,16 @@ struct DriveDao {
              "0",f.request,to_string(f.created),to_string(f.touched)});
     }
 };
-void lockOwner(Db& db,const string& actor) {
+string ownerName(Db& db,const string& actor,bool lock) {
     // First read in every quota-changing transaction. The first consistent
     // read must happen AFTER acquiring the account lock (InnoDB RR).
-    check(!actor.empty()&&!one(db,"SELECT 1 FROM login WHERE userAccount=? AND isBan=0 FOR UPDATE",{actor}).empty());
+    // The account table can use a case-insensitive collation. Always key
+    // binary drive records by the stored account, never a spelling variant.
+    check(!actor.empty());
+    auto name=one(db,lock?"SELECT userAccount FROM login WHERE userAccount=? AND isBan=0 FOR UPDATE":
+                          "SELECT userAccount FROM login WHERE userAccount=? AND isBan=0",{actor});
+    check(!name.empty());
+    return name;
 }
 void uniqueName(Db& db,const Entry& f,const string& parent,const string& name){
     if(!f.object.empty())return;
@@ -171,10 +177,9 @@ V describe(const Share& g) {
     v["copy"]=g.copy;v["expires"]=Json::Int64(g.expires);v["created"]=Json::Int64(g.created);
     return v;
 }
-V run(Db& db,const V& b,const string& actor) {
+V run(Db& db,const V& b,const string& principal) {
     auto op=field(b,"op",20),id=field(b,"id",32,true),parent=field(b,"parent",32,true);
-    check(!actor.empty());
-    if(op!="list"&&op!="view"&&op!="shares") lockOwner(db,actor);
+    auto actor=ownerName(db,principal,op!="list"&&op!="view"&&op!="shares");
     auto now=clockMs(db);
     V out;out["code"]=100;
     if(op=="list") {
@@ -281,6 +286,7 @@ V run(Db& db,const V& b,const string& actor) {
         check(b["days"].isInt()&&b["copy"].isBool(),400);
         int days=b["days"].asInt();
         check(days==0||days==1||days==7||days==30,400);
+        if(scope=="friend")target=ownerName(db,target,false);
         check(scope=="friend" ? actor!=target&&friends(db,actor,target)&&!blocked(db,actor,target) :
             scope=="group"&&access_policy::groupNumber(target)&&inGroup(db,actor,target));
         check(std::stoll(one(db,"SELECT COUNT(*) FROM qx_drive_share WHERE sender=?",{actor}))<2000,429);
@@ -303,17 +309,17 @@ media::Path Service::download(const string& actor,const string& id,const string&
     auto db=DatabaseConnectionPool::instance().acquire();
     db->setAutoCommit(false);
     Share g;
-    auto f=resolve(*db,actor,id,token,g);
+    auto f=resolve(*db,ownerName(*db,actor,false),id,token,g);
     db->commit();
     auto path=media::storage().find(relative(f));
     check(!path.empty() && std::filesystem::file_size(path)==static_cast<media::Bytes>(f.bytes),503);
     return path;
 }
-Json::Value Service::upload(const V& b,const string& actor,std::string_view data) {
+Json::Value Service::upload(const V& b,const string& principal,std::string_view data) {
     const auto op=field(b,"op",10),request=field(b,"request",64),digest=field(b,"digest",64);
     const auto name=title(b),parent=field(b,"parent",32,true);
     transfer::Size size=0,offset=0;
-    check(!actor.empty()&&transfer::digestValid(request)&&transfer::digestValid(digest)&&
+    check(!principal.empty()&&transfer::digestValid(request)&&transfer::digestValid(digest)&&
         transfer::number(field(b,"size",16),size)&&size&&size<=quota&&
         transfer::number(field(b,"offset",16),offset)&&offset<=size,400);
     using A=media::Upload::Action;
@@ -322,7 +328,7 @@ Json::Value Service::upload(const V& b,const string& actor,std::string_view data
     check(op!="finish"||offset==size,400);
     auto db=DatabaseConnectionPool::instance().acquire();
     db->setAutoCommit(false);
-    if(op=="status")lockOwner(*db,actor);
+    auto actor=ownerName(*db,principal,op=="status");
     auto rows=DriveDao::files(*db,"owner_name=? AND request_id=? FOR UPDATE",{actor,request});
     const auto now=clockMs(*db);
     V out;out["code"]=100;out["sha256"]=digest;

@@ -76,7 +76,7 @@ cat >>"$tmp/drive.cpp" <<'CPP'
 int main(){
     sqlite3_open(":memory:",&db);
     exec(R"(
-CREATE TABLE login(userAccount TEXT, id INTEGER, isBan INTEGER);
+CREATE TABLE login(userAccount TEXT COLLATE NOCASE, id INTEGER, isBan INTEGER);
 INSERT INTO login VALUES('a',1,0),('b',2,0),('c',3,0);
 CREATE TABLE friendrelation(fromUserId TEXT,toUserId TEXT,status INTEGER);
 INSERT INTO friendrelation VALUES('a','b',1),('a','c',1);
@@ -102,11 +102,12 @@ CREATE TABLE qx_drive_share(token TEXT PRIMARY KEY,entry_id TEXT,sender TEXT,aud
     q["request"]=transfer::hash("job");q["digest"]=transfer::hash("video");q["size"]="5";q["offset"]="0";
     q["op"]="status";D::upload(q,"a","");
     assert(call("a","list")["used"].asInt64()==5);
+    assert(call("A","list")["used"].asInt64()==5);
     J other=q;other["request"]=transfer::hash("second");
     try{D::upload(other,"a","");assert(false);}catch(int c){assert(c==409);}
     assert(call("a","list")["used"].asInt64()==5);
     J big=q;big["digest"]=transfer::hash("big content");big["size"]=std::to_string(drive::quota);big["request"]=transfer::hash("big");
-    try{D::upload(big,"a","");assert(false);}catch(int c){assert(c==452);}
+    try{D::upload(big,"A","");assert(false);}catch(int c){assert(c==452);}
     q["op"]="append";D::upload(q,"a","video");D::upload(q,"a","video");
     q["op"]="finish";q["offset"]="5";
     auto item=D::upload(q,"a","")["item"];
