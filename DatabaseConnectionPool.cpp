@@ -3,6 +3,7 @@
 #endif
 
 #include "DatabaseConnectionPool.h"
+#include "SingleNode.h"
 
 #include <chrono>
 #include <cstdlib>
@@ -158,8 +159,16 @@ PooledConnection DatabaseConnectionPool::acquire()
             }
         }
 
-        if (available_.wait_until(lock, deadline) == std::cv_status::timeout)
+        const auto started = std::chrono::steady_clock::now();
+        const auto status = available_.wait_until(lock, deadline);
+        if (std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(50))
+            ++single_node::stats.slowDbWaits;
+        if (status == std::cv_status::timeout && idleConnections_.empty() &&
+            totalConnections_ >= maxConnections_)
+        {
+            ++single_node::stats.dbTimeouts;
             throw std::runtime_error("Timed out waiting for a database connection");
+        }
     }
 }
 
@@ -194,7 +203,8 @@ void DatabaseConnectionPool::returnConnection(
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (connection && isUsable(connection.get()))
+        // acquire() validates outside the pool mutex. Never ping MySQL here.
+        if (connection)
             idleConnections_.push(std::move(connection));
         else
             --totalConnections_;

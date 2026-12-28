@@ -29,7 +29,8 @@ public:
 	//获取群成员ID列表
 	std::vector<std::string> getUserIds(const int& groupId);
 	//消息转发
-	Json::Value handleGroupMessage(const Json::Value& jsonMsg);
+	Json::Value handleGroupMessage(const Json::Value& jsonMsg,
+        std::vector<std::string>* recipients = nullptr);
 	//确认群消息为已读
 	std::string groupMessageRead(const Json::Value& jsonMsg);
 	//按消息水位批量确认群消息已读

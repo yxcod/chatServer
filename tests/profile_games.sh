@@ -38,7 +38,7 @@ void UserSpaceDao::recordGame(const std::string& owner, const std::string& id, s
     assert(owner == "alice" && id == "mahjong" && now > 0);
     ++writes;
 }
-std::vector<SpaceGuestbookMessageModel> UserSpaceDao::listMessages(const std::string&, unsigned int) const
+std::vector<SpaceGuestbookMessageModel> UserSpaceDao::listMessages(const std::string&, unsigned int, std::uint64_t) const
 { ++guestbook; return {}; }
 UserSpaceModel UserSpaceDao::updateCover(const std::string&, const std::string&, std::uint64_t) const
 { return {}; }

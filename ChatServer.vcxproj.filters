@@ -220,6 +220,12 @@
     <ClInclude Include="ChatManageController.h">
       <Filter>源文件\Control</Filter>
     </ClInclude>
+    <ClInclude Include="ChatQuery.h">
+      <Filter>源文件\Tool</Filter>
+    </ClInclude>
+    <ClInclude Include="SingleNode.h">
+      <Filter>源文件\Tool</Filter>
+    </ClInclude>
     <ClInclude Include="HeartbeatManager.h">
       <Filter>源文件\Tool</Filter>
     </ClInclude>

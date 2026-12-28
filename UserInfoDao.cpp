@@ -234,3 +234,18 @@ UserInfo UserInfoDao::getUserValueWithType(const UserInfoValueType& type, const 
 
     return userInfo;
 }
+
+void UserInfoDao::updatePresence(const std::vector<std::string>& users, bool online)
+{
+    if (users.empty()) return;
+    std::string query = "UPDATE userinfo SET state=?,modifyTime=? WHERE userName IN (?";
+    for (size_t i=1;i<users.size();++i) query += ",?";
+    query += ")";
+    auto con = Logger::GetInstance().createConnection();
+    std::unique_ptr<sql::PreparedStatement> stmt(con->prepareStatement(query));
+    stmt->setUInt(1,online ? 1 : 0);
+    stmt->setUInt64(2,Logger::GetInstance().getcurrentTime());
+    unsigned i=3;
+    for (const auto& user : users) stmt->setString(i++,user);
+    stmt->executeUpdate();
+}

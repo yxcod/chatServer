@@ -224,24 +224,16 @@ Json::Value ChatService::insertChatRecord(const Json::Value& chatRecord)
 
     ChatDao dao;
     ConversationModel conv;
-    if (!dao.getConversationByConvId(rec.getSessionId(), conv))
-    {
-        conv.setConvId(rec.getSessionId());
-        conv.setConvType(1);
-        if (rec.getSendUserId() < rec.getReceiveId())
-        {
-            conv.setUser1Id(rec.getSendUserId());
-            conv.setUser2Id(rec.getReceiveId());
-        }
-        else
-        {
-            conv.setUser1Id(rec.getReceiveId());
-            conv.setUser2Id(rec.getSendUserId());
-        }
-        conv.setGroupId("");
-        conv.setUser1UnreadCount(0);
-        conv.setUser2UnreadCount(0);
-    }
+    // Seed only a new row. The transactional upsert increments existing
+    // counters atomically and verifies the locked participant pair before commit.
+    conv.setConvId(rec.getSessionId());
+    conv.setConvType(1);
+    const bool senderFirst = rec.getSendUserId() < rec.getReceiveId();
+    conv.setUser1Id(senderFirst ? rec.getSendUserId() : rec.getReceiveId());
+    conv.setUser2Id(senderFirst ? rec.getReceiveId() : rec.getSendUserId());
+    conv.setGroupId("");
+    conv.setUser1UnreadCount(senderFirst ? 0 : 1);
+    conv.setUser2UnreadCount(senderFirst ? 1 : 0);
 
     switch (rec.getMsgType())
     {
@@ -253,15 +245,6 @@ Json::Value ChatService::insertChatRecord(const Json::Value& chatRecord)
     }
     conv.setLastMsgId(std::to_string(rec.getMsgId()));
     conv.setLastSenderId(rec.getSendUserId());
-    if (rec.getReceiveId() == conv.getUser1Id())
-        conv.setUser1UnreadCount(conv.getUser1UnreadCount() + 1);
-    else if (rec.getReceiveId() == conv.getUser2Id())
-        conv.setUser2UnreadCount(conv.getUser2UnreadCount() + 1);
-    else
-    {
-        result["error"] = "conversation participants do not match";
-        return result;
-    }
     conv.setUpdateTime(rec.getSendTime());
     conv.setUser1isVaild(1);
     conv.setUser2isValid(1);

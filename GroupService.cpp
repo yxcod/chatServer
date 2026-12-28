@@ -926,7 +926,8 @@ std::vector<std::string> GroupService::getUserIds(const int& groupId)
 	return userIds;
 }
 
-Json::Value GroupService::handleGroupMessage(const Json::Value& jsonMsg)
+Json::Value GroupService::handleGroupMessage(const Json::Value& jsonMsg,
+        std::vector<std::string>* recipients)
 {
 	Json::Value response = jsonMsg;
 	std::string sender = jsonMsg["sendUserId"].asString();
@@ -952,6 +953,7 @@ Json::Value GroupService::handleGroupMessage(const Json::Value& jsonMsg)
 	if (msgType != 6 && GroupMemberDao().isMemberMuted(
 		static_cast<uint64_t>(groupId), sender))
 	{
+		response["code"] = 103;
 		response["error"] = "sender is muted in this group";
 		return response;
 	}
@@ -1027,6 +1029,7 @@ Json::Value GroupService::handleGroupMessage(const Json::Value& jsonMsg)
 
 	if (groupMessageDao.insertMessageBundle(msg, readModels, groupConv))
 	{
+        if (recipients) recipients->swap(userIds);
 		response["code"] = 100;
 		response["msgId"] = Json::UInt64(msg.getMsgId());
 		response["sendTime"] = Json::UInt64(serverTime);

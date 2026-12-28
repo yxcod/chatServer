@@ -1,4 +1,5 @@
 #pragma once
+#include "ChatQuery.h"
 #include <drogon/HttpController.h>
 #include <openssl/md5.h>
 #include <string>
@@ -84,7 +85,6 @@ public:
 		}
 
 		try {
-			GroupService groupService;
 			const auto user = getAuthenticatedUser(req);
 			if (!user) {
 				response_data["code"] = 401;
@@ -94,7 +94,9 @@ public:
 				callback(response);
 				return;
 			}
-			callback(HttpResponse::newHttpJsonResponse(groupService.getGroupChatRecord(*json, *user)));
+			single_node::query(req, callback, [json, user] {
+                return HttpResponse::newHttpJsonResponse(GroupService().getGroupChatRecord(*json, *user));
+            });
 		}
 		catch (const std::exception& e) {
 			Logger::GetInstance().error(std::string("getGroupChatRecord failed: ") + e.what());
@@ -155,8 +157,9 @@ public:
 			callback(HttpResponse::newHttpJsonResponse(response_data));
 			return;
 		}
-		GroupService groupService;
-		callback(HttpResponse::newHttpJsonResponse(groupService.getGroupConversations(*json)));
+        single_node::query(req, callback, [json] {
+            return HttpResponse::newHttpJsonResponse(GroupService().getGroupConversations(*json));
+        });
 	}
 	//创建群聊
 	void createGroup(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& callback)

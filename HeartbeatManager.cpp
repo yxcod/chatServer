@@ -1,102 +1,52 @@
 #include "HeartbeatManager.h"
-#include "Logger.h"
-#include "UserInfoDao.h"
-#include "UserModel.h"
 #include "ChatManageController.h"
+#include "SingleNode.h"
+#include "UserInfoDao.h"
+
 HeartbeatManager& HeartbeatManager::GetInstance()
 {
     static HeartbeatManager instance;
     return instance;
 }
 
-HeartbeatManager::HeartbeatManager() = default;
-HeartbeatManager::~HeartbeatManager() = default;
-
-void HeartbeatManager::handleHeartbeat(const std::string& userName)
-{
-    if (userName.empty())
-    {
-        return;
-    }
-
-    const uint64_t now = Logger::GetInstance().getcurrentTime();
-    // 在线和离线数据库写入共用同一把锁，保证快速断线重连时写入顺序正确。
-    std::lock_guard<std::mutex> lock(m_hbMutex);
-    m_lastHeartbeat[userName] = now;
-    if (m_lastDbOnline.find(userName) == m_lastDbOnline.end())
-    {
-        m_lastDbOnline[userName] = now;
-        UserInfoDao userInfoDao;
-        UserInfo userInfo;
-        userInfo.setState(1); // 在线
-        userInfo.setModifyTime(now);
-        userInfoDao.updateUserInfo(userName, userInfo);
-    }
-}
-
-void HeartbeatManager::handleDisconnect(const std::string& userName)
-{
-    if (userName.empty()) return;
-
-    // 数据库更新放在同一把锁内，避免旧连接的离线更新覆盖刚重连的在线更新。
-    std::lock_guard<std::mutex> lock(m_hbMutex);
-    m_lastHeartbeat.erase(userName);
-    m_lastDbOnline.erase(userName);
-
-    UserInfo offlineUser;
-    offlineUser.setState(0);
-    offlineUser.setModifyTime(Logger::GetInstance().getcurrentTime());
-    UserInfoDao().updateUserInfo(userName, offlineUser);
-}
-
 void HeartbeatManager::checkHeartbeatTimeout()
 {
-    const uint64_t now = Logger::GetInstance().getcurrentTime();
-    UserInfoDao userInfoDao;
-
-    std::vector<std::string> timeoutUsers;
-
-    {
-        std::lock_guard<std::mutex> lock(m_hbMutex);
-        for (auto it = m_lastHeartbeat.begin(); it != m_lastHeartbeat.end();)
+    // Recheck expiry while holding the same lock used to replace the socket.
+    for (int i=0;i<1024;++i) {
+        std::string user;
         {
-            if (now - it->second > m_timeoutSeconds * 1000)
-            {
-                UserInfo offlineUser;
-                offlineUser.setState(0);
-                offlineUser.setModifyTime(now);
-
-                const std::string userName = it->first;
-
-                if (userInfoDao.updateUserInfo(userName, offlineUser) > 0)
-                {
-                    timeoutUsers.push_back(userName);
-
-                    // 从心跳表中删除
-                    it = m_lastHeartbeat.erase(it);
-
-                    // 关键：同时从“已写在线”表中删除，
-                    // 这样下次这个用户有心跳时，会再次 needUpdateDb=true，重新写 state=1
-                    m_lastDbOnline.erase(userName);
-                }
-                else
-                {
-                    ++it;
-                }
-            }
-            else
-            {
-                ++it;
-            }
+            std::lock_guard<std::mutex> guard(connMutex);
+            user = GetInstance().oldestExpired();
         }
+        if (user.empty()) break;
+        ChatWSServer::closeConnectionByUser(user,false,true);
     }
+}
 
-    ChatWSServer* wsServer = ChatWSServer::GetInstance();
-    if (wsServer != nullptr)
+// Called by a single dedicated loop. Write in batches and keep newer changes
+// queued while the database is busy, including reconnects under the same name.
+void HeartbeatManager::flush()
+{
+    Changes batch;
     {
-        for (const auto& userName : timeoutUsers)
-        {
-            wsServer->closeConnectionByUser(userName);
-        }
+        std::lock_guard<std::mutex> guard(connMutex);
+        batch = GetInstance().takeChanges(256);
+    }
+    if (batch.empty()) return;
+    try {
+        std::vector<std::string> online, offline;
+        for (const auto& entry : batch)
+            (entry.second ? online : offline).push_back(entry.first);
+        UserInfoDao::updatePresence(online,true);
+        UserInfoDao::updatePresence(offline,false);
+    } catch (...) {
+        ++single_node::stats.presenceRetries;
+        std::lock_guard<std::mutex> guard(connMutex);
+        GetInstance().retry(batch);
+        return;
+    }
+    for (const auto& item : batch) {
+        try { ChatWSServer::broadcastPresence(item.first,item.second); }
+        catch (...) { LOG_WARN << "Presence broadcast failed"; }
     }
 }

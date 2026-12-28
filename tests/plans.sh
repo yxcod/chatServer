@@ -171,6 +171,13 @@ CREATE TABLE qx_plan_share(plan_id INTEGER,token TEXT,audience TEXT,target TEXT,
     call("a","mark",mark);
     assert(call("a","get")["plan"]["nodes"][0]["photos"].empty());
     call("c","image",file,403);
+    // A full pass requests early rescheduling. A partial pass returns to idle.
+    for (int i=0; i<51; ++i)
+        exec("INSERT INTO qx_plan(owner_name,request_id,document,next_ms) "
+             "SELECT 'removed','batch',document,1 FROM qx_plan WHERE id=1");
+    assert(plans::PlanService::tick());
+    assert(!plans::PlanService::tick());
+    assert(!plans::PlanService::tick());
     sqlite3_close(db);
     std::cout<<"plans: OK\n";
 }

@@ -1,5 +1,6 @@
 #include "MediaStorage.h"
 #include "ChatManageController.h"
+#include "SingleNode.h"
 #include "AdminService.h"
 #include <chrono>
 #include "GroupMemberDao.h"
@@ -25,7 +26,7 @@
 // 真正的定义（只出现一次）
 std::unordered_map<std::string, WebSocketConnectionPtr> onlineUsers;
 std::mutex connMutex;
-ChatWSServer* ChatWSServer::instance_ = nullptr;
+
 
 namespace
 {
@@ -37,7 +38,28 @@ struct Identity {
     Lane lane = Chat;
     std::string user;
     std::string canonical;
+    std::shared_ptr<single_node::PeerBudget> budget = std::make_shared<single_node::PeerBudget>();
 };
+
+WebSocketConnectionPtr onlineTarget(const std::string& user)
+{
+    std::lock_guard<std::mutex> lock(connMutex);
+    auto it = onlineUsers.find(user);
+    return it == onlineUsers.end() ? nullptr : it->second;
+}
+
+void deliver(const WebSocketConnectionPtr& conn, const std::string& payload)
+{
+    if (!conn || !conn->connected()) return;
+    auto id = conn->getContext<Identity>();
+    if (id && id->lane == Chat && !id->budget->offer(payload.size())) {
+        ++single_node::stats.slowClients;
+        conn->forceClose();
+        return;
+    }
+    conn->send(payload);
+}
+
 struct GameLink {
     bool udp = false;
     std::string grant;
@@ -541,10 +563,6 @@ bool ChatWSServer::mayReadPrivate(const std::string& actor, const std::string& o
     return groupId && GroupMemberDao().isUserInGroup(groupId, actor);
 }
 
-ChatWSServer* ChatWSServer::GetInstance()
-{
-    return instance_;
-}
 
 std::vector<std::string> ChatWSServer::onlineAccounts()
 {
@@ -583,6 +601,7 @@ void ChatWSServer::disconnectForSafety()
         std::lock_guard<std::mutex> lock(connMutex);
         sockets.swap(onlineUsers);
         for (const auto &entry : sockets) {
+            HeartbeatManager::GetInstance().disconnected(entry.first);
             revokeLinks(entry.first);
             gamePresence.disconnect(entry.first);
         }
@@ -604,10 +623,6 @@ void ChatWSServer::disconnectForSafety()
         ephemeral.swap(privacyMessages);
     }
     for (const auto &item : ephemeral) removePrivacyMedia(item.second);
-    for (const auto &entry : sockets) {
-        try { HeartbeatManager::GetInstance().handleDisconnect(entry.first); }
-        catch (...) { LOG_WARN << "Failed to update disconnected user presence"; }
-    }
 }
 
 void ChatWSServer::revokeAccount(const std::string& account)
@@ -627,12 +642,16 @@ void ChatWSServer::revokeAccount(const std::string& account)
     for (const auto& alias : aliases) closeConnectionByUser(alias, true);
 }
 
-void ChatWSServer::closeConnectionByUser(const std::string& userName, bool invalidate)
+void ChatWSServer::closeConnectionByUser(const std::string& userName, bool invalidate, bool onlyExpired)
 {
     WebSocketConnectionPtr connection;
     GamePresence::Viewers viewers;
     {
         std::lock_guard<std::mutex> lock(connMutex);
+        auto& heartbeat = HeartbeatManager::GetInstance();
+        if (onlyExpired && heartbeat.oldestExpired() != userName) return;
+        heartbeat.disconnected(userName);
+        if (onlyExpired) ++single_node::stats.expired;
         auto it = onlineUsers.find(userName);
         if (it != onlineUsers.end())
         {
@@ -650,7 +669,6 @@ void ChatWSServer::closeConnectionByUser(const std::string& userName, bool inval
     }
     refreshProfiles(viewers, userName);
     if (connection->connected()) connection->shutdown();
-    broadcastPresence(userName, false);
 }
 
 void ChatWSServer::notifyGroupHistoryDeleted(
@@ -930,9 +948,6 @@ void ChatWSServer::handleNewConnection(const HttpRequestPtr& req,
         return;
     }
 
-    // 记录当前实例指针
-    instance_ = this;
-
     conn->setContext(std::make_shared<Identity>(Identity{Chat, userName, canonical}));
     WebSocketConnectionPtr previousConnection;
     GamePresence::Viewers viewers;
@@ -946,6 +961,7 @@ void ChatWSServer::handleNewConnection(const HttpRequestPtr& req,
         viewers = gamePresence.disconnect(userName);
         revokeLinks(userName);
         onlineUsers[userName] = conn;
+        HeartbeatManager::GetInstance().connected(userName);
     }
     handshake.unlock();
     refreshProfiles(viewers, userName);
@@ -960,9 +976,6 @@ void ChatWSServer::handleNewConnection(const HttpRequestPtr& req,
         previousConnection->send(jsonString(event));
         previousConnection->shutdown();
     }
-
-    UserInfoService().handleHeartbeat(userName);
-    if (!previousConnection) broadcastPresence(userName, true);
 }
 
 void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
@@ -1041,6 +1054,74 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
         return;
     }
 
+    // 心跳处理
+    if (msgType == "ping")
+    {
+        const auto& authenticatedUser = identity->user;
+        if (!jsonMsg["userName"].isString() ||
+            authenticatedUser != jsonMsg["userName"].asString()) return;
+        const auto game = jsonMsg["playingGame"].isString()
+            ? jsonMsg["playingGame"].asString() : std::string{};
+        GamePresence::Viewers viewers;
+        {
+            std::lock_guard<std::mutex> lock(connMutex);
+            const auto it = onlineUsers.find(authenticatedUser);
+            if (it == onlineUsers.end() || it->second != conn) return;
+            HeartbeatManager::GetInstance().renew(authenticatedUser);
+            identity->budget->renew();
+            ++single_node::stats.pings;
+            viewers = gamePresence.heartbeat(authenticatedUser, game);
+        }
+        refreshProfiles(viewers, authenticatedUser);
+        return;
+    }
+    // Serialize ordinary messages by conversation, including both directions.
+    // Keep the safety gate lease until the worker finishes.
+    size_t key = std::hash<std::string>{}(identity->user);
+    if (msgType == "groupChat" && jsonMsg["receiveId"].isInt())
+        key = std::hash<int>{}(jsonMsg["receiveId"].asInt());
+    else if ((msgType == "groupChatRead" || msgType == "groupChatCallback") &&
+             jsonMsg.isMember("groupId") && jsonMsg["groupId"].isInt())
+        key = std::hash<int>{}(jsonMsg["groupId"].asInt());
+    else if ((msgType == "chat" || msgType == "chatCallback") && jsonMsg["receiveId"].isString())
+        key ^= std::hash<std::string>{}(jsonMsg["receiveId"].asString());
+
+    auto body = std::make_shared<Json::Value>(std::move(jsonMsg));
+    auto budget = identity->budget;
+    if (budget->queued.fetch_add(1) < 64 &&
+        single_node::chat().post(key, message.size(), [conn, budget, lease, body, msgType] {
+            struct Release {
+                single_node::PeerBudget& peer;
+                ~Release() { --peer.queued; }
+            } release{*budget};
+            try {
+                if (conn->connected() && !connectedUserName(conn).empty())
+                    processMessage(conn, *body, msgType);
+            } catch (...) {
+                conn->forceClose();
+                throw;
+            }
+        })) return;
+
+    --budget->queued;
+    ++single_node::stats.busy;
+    if (msgType == "chat") {
+        conn->send(ChatService().messageFailed(*body, "server_busy"));
+    } else if (msgType == "groupChat") {
+        Json::Value failure = *body;
+        failure["type"] = "groupChatCallback";
+        failure["code"] = 101;
+        failure["clientMsgId"] = (*body)["msgId"];
+        failure["error"] = "server_busy";
+        conn->send(jsonString(failure));
+    } else {
+        conn->forceClose();
+    }
+}
+
+void ChatWSServer::processMessage(const WebSocketConnectionPtr& conn,
+                                  Json::Value& jsonMsg, const std::string& msgType)
+{
     if (msgType == "videoCallInvite" || msgType == "videoCallAccept" ||
         msgType == "videoCallReject" || msgType == "videoCallHangup") {
         const auto actor = connectedUserName(conn);
@@ -1069,28 +1150,8 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
         return;
     }
 
-    // 心跳处理
-    if (msgType == "ping")
-    {
-        const auto& authenticatedUser = identity->user;
-        if (!jsonMsg["userName"].isString() ||
-            authenticatedUser != jsonMsg["userName"].asString()) return;
-        const auto game = jsonMsg["playingGame"].isString()
-            ? jsonMsg["playingGame"].asString() : std::string{};
-        GamePresence::Viewers viewers;
-        {
-            std::lock_guard<std::mutex> lock(connMutex);
-            const auto it = onlineUsers.find(authenticatedUser);
-            if (it == onlineUsers.end() || it->second != conn) return;
-            viewers = gamePresence.heartbeat(authenticatedUser, game);
-        }
-        refreshProfiles(viewers, authenticatedUser);
-        UserInfoService userInfoService;
-        userInfoService.handleHeartbeat(authenticatedUser);
-        return;
-    }
     // 正常聊天
-    else if (msgType == "chat")
+    if (msgType == "chat")
     {
         ChatService chatService;
         const std::string authenticatedUser = connectedUserName(conn);
@@ -1146,22 +1207,15 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
 		jsonMsg["senderName"] = displayNameForUser(authenticatedUser);
 
         std::string receiveId = jsonMsg["receiveId"].asString();
-        {
-            std::lock_guard<std::mutex> lock(connMutex);
-            auto it = onlineUsers.find(receiveId);
-            if (it != onlineUsers.end() && it->second && it->second->connected())
-            {
-                it->second->send(chatService.handleMessage(jsonMsg));
-            }
-
-        }
+        if (auto target = onlineTarget(receiveId))
+            deliver(target, chatService.handleMessage(jsonMsg));
 		conn->send(chatService.messageDelivered(jsonMsg));
         Json::Value pushExtras;
         pushExtras["eventType"] = "privateMessage";
         pushExtras["senderId"] = authenticatedUser;
         pushExtras["sessionId"] = jsonMsg["sessionId"];
         pushExtras["msgId"] = jsonMsg["msgId"];
-        const std::string senderName = displayNameForUser(authenticatedUser);
+        const std::string senderName = jsonMsg["senderName"].asString();
         const std::string preview = truncateUtf8(notificationBody(jsonMsg), 48);
         pushExtras["senderName"] = senderName;
         pushExtras["preview"] = preview;
@@ -1182,13 +1236,7 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
         std::string receiveId = jsonMsg["receiveId"].asString();
         std::string forward = chatService.messageRead(jsonMsg);
 		if (forward.empty()) return;
-		std::lock_guard<std::mutex> lock(connMutex);
-        auto it = onlineUsers.find(receiveId);
-		//若对方在线则转发已读回执 不在线则只处理数据库中已读标记
-        if (it != onlineUsers.end() && it->second && it->second->connected())
-        {
-            it->second->send(forward);
-        }
+        deliver(onlineTarget(receiveId), forward);
     }
 	// Unified private/group video-call signaling. RTC media remains on Agora;
 	// this channel only coordinates invite/accept/reject/end state.
@@ -1317,14 +1365,8 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
         ChatService chatService;
 		//被邀请方
         std::string receiveId = jsonMsg["receiver"].asString();
-        std::lock_guard<std::mutex> lock(connMutex);
-        auto it = onlineUsers.find(receiveId);
         std::string forward = chatService.handleVideoCallRequest(jsonMsg);
-       
-        if (it != onlineUsers.end() && it->second && it->second->connected())
-        {
-            it->second->send(forward);
-        }
+        deliver(onlineTarget(receiveId), forward);
         
 
 
@@ -1335,13 +1377,8 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
         ChatService chatService;
 		//主动发起视频通话方
         std::string receiveId = jsonMsg["receiver"].asString();
-        std::lock_guard<std::mutex> lock(connMutex);
-        auto it = onlineUsers.find(receiveId);
         std::string forward = chatService.handleVideoCallAccept(jsonMsg);
-        if (it != onlineUsers.end() && it->second && it->second->connected())
-        {
-            it->second->send(forward);
-        }
+        deliver(onlineTarget(receiveId), forward);
 
 
     }
@@ -1351,13 +1388,8 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
         ChatService chatService;
         //主动发起视频通话方
         std::string receiveId = jsonMsg["receiver"].asString();
-        std::lock_guard<std::mutex> lock(connMutex);
-        auto it = onlineUsers.find(receiveId);
         std::string forward = chatService.handleVideoCallReject(jsonMsg);
-        if (it != onlineUsers.end() && it->second && it->second->connected())
-        {
-            it->second->send(forward);
-        }
+        deliver(onlineTarget(receiveId), forward);
 
 
     }
@@ -1367,13 +1399,8 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
         ChatService chatService;
         //对方
         std::string receiveId = jsonMsg["receiver"].asString();
-        std::lock_guard<std::mutex> lock(connMutex);
-        auto it = onlineUsers.find(receiveId);
         std::string forward = chatService.handleVideoCallEnd(jsonMsg);
-        if (it != onlineUsers.end() && it->second && it->second->connected())
-        {
-            it->second->send(forward);
-        }
+        deliver(onlineTarget(receiveId), forward);
     }
     // 群聊消息处理
     else if (msgType == "groupChat")
@@ -1403,31 +1430,20 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
 			return;
 		}
 		int groupId = jsonMsg["receiveId"].asInt();
-		std::vector<std::string> userIds = groupService.getUserIds(groupId);
-		if (groupId <= 0 || std::find(userIds.begin(), userIds.end(), sender) == userIds.end()) return;
-        if (GroupMemberDao().isMemberMuted(
-			static_cast<uint64_t>(groupId), sender))
-		{
-			Json::Value failure = jsonMsg;
-			failure["type"] = "groupChatCallback";
-			failure["code"] = 103;
-			failure["clientMsgId"] = jsonMsg["msgId"];
-			failure["error"] = "sender is muted in this group";
-			conn->send(jsonString(failure));
-			return;
-		}
-		if (jsonMsg.get("privacyMode", false).asBool())
-		{
-			if (std::find(userIds.begin(), userIds.end(), sender) == userIds.end())
-			{
-				Json::Value failure = jsonMsg;
-				failure["type"] = "groupChatCallback";
-				failure["code"] = 101;
-				failure["clientMsgId"] = jsonMsg["msgId"];
-				failure["error"] = "sender is not an active group member";
-				conn->send(jsonString(failure));
-				return;
-			}
+        std::vector<std::string> userIds;
+        if (jsonMsg.get("privacyMode", false).asBool())
+        {
+            userIds = groupService.getUserIds(groupId);
+            if (groupId <= 0 || std::find(userIds.begin(), userIds.end(), sender) == userIds.end()) return;
+            if (GroupMemberDao().isMemberMuted(static_cast<uint64_t>(groupId), sender)) {
+                Json::Value failure = jsonMsg;
+                failure["type"] = "groupChatCallback";
+                failure["code"] = 103;
+                failure["clientMsgId"] = jsonMsg["msgId"];
+                failure["error"] = "sender is muted in this group";
+                conn->send(jsonString(failure));
+                return;
+            }
 			std::unordered_set<std::string> onlineRecipients;
 			{
 				std::lock_guard<std::mutex> lock(connMutex);
@@ -1464,7 +1480,7 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
 			}
 			return;
 		}
-		Json::Value result = groupService.handleGroupMessage(jsonMsg);
+		Json::Value result = groupService.handleGroupMessage(jsonMsg, &userIds);
 		if (result["code"].asInt() != 100)
 		{
 			result["type"] = "groupChatCallback";
@@ -1480,22 +1496,17 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
 		result["groupName"] = groupName;
 		result["senderName"] = senderName;
 		std::string forwardStr = jsonString(result);
-        std::lock_guard<std::mutex> lock(connMutex);
-        for (const auto& member : userIds)
+        std::vector<WebSocketConnectionPtr> targets;
+        targets.reserve(userIds.size());
         {
-			//判断用户是否在群内且在线则转发消息
-            auto it = onlineUsers.find(member);
-			// 不发送给自己
-            if (sender == member)
-            {
-                continue;
-            }
-			//用户在线则转发
-            if (it != onlineUsers.end() && it->second && it->second->connected())
-            {
-                it->second->send(forwardStr);
+            std::lock_guard<std::mutex> lock(connMutex);
+            for (const auto& member : userIds) {
+                if (member == sender) continue;
+                auto it = onlineUsers.find(member);
+                if (it != onlineUsers.end()) targets.push_back(it->second);
             }
         }
+        for (const auto& target : targets) deliver(target, forwardStr);
 		Json::Value acknowledgement = result;
 		acknowledgement["type"] = "groupChatCallback";
 		conn->send(jsonString(acknowledgement));
@@ -1551,13 +1562,7 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
         //反馈给receiveId 他的消息已读
         std::string receiveId = jsonMsg["receiveId"].asString();
 		std::string forward = groupService.groupMessageRead(jsonMsg);
-        std::lock_guard<std::mutex> lock(connMutex);
-		auto it = onlineUsers.find(receiveId);
-		//若对方在线则转发已读回执 不在线则只处理数据库中已读标记
-        if (it != onlineUsers.end() && it->second && it->second->connected())
-        {
-            it->second->send(forward);
-        }
+        deliver(onlineTarget(receiveId), forward);
 		}
 		catch (const std::exception& e)
 		{
@@ -1643,24 +1648,15 @@ void ChatWSServer::handleConnectionClosed(const WebSocketConnectionPtr& conn)
     GamePresence::Viewers viewers;
     {
         std::lock_guard<std::mutex> lock(connMutex);
-        for (auto it = onlineUsers.begin(); it != onlineUsers.end(); ++it)
-        {
-            if (it->second == conn)
-            {
-                disconnectedUser = it->first;
-                viewers = gamePresence.disconnect(disconnectedUser);
-                revokeLinks(disconnectedUser);
-                onlineUsers.erase(it);
-                break;
-            }
-        }
+        auto it = onlineUsers.find(identity->user);
+        if (it == onlineUsers.end() || it->second != conn) return;
+        disconnectedUser = it->first;
+        viewers = gamePresence.disconnect(disconnectedUser);
+        revokeLinks(disconnectedUser);
+        HeartbeatManager::GetInstance().disconnected(disconnectedUser);
+        onlineUsers.erase(it);
     }
-
-    // 旧连接可能在同一用户重连后才关闭，此时不能把新会话标记为离线。
-    if (disconnectedUser.empty()) return;
     refreshProfiles(viewers, disconnectedUser);
-    HeartbeatManager::GetInstance().handleDisconnect(disconnectedUser);
-    broadcastPresence(disconnectedUser, false);
 }
 
 void ChatWSServer::broadcastPresence(const std::string& userName,
@@ -1672,6 +1668,7 @@ void ChatWSServer::broadcastPresence(const std::string& userName,
     std::vector<WebSocketConnectionPtr> recipients;
     {
         std::lock_guard<std::mutex> lock(connMutex);
+        if ((onlineUsers.count(userName) != 0) != isOnline) return;
         recipients.reserve(friends.size());
         for (const auto& friendInfo : friends)
         {
@@ -1693,6 +1690,6 @@ void ChatWSServer::broadcastPresence(const std::string& userName,
     const std::string payload = Json::writeString(writer, event);
     for (const auto& recipient : recipients)
     {
-        recipient->send(payload);
+        deliver(recipient, payload);
     }
 }

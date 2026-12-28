@@ -3,7 +3,6 @@
 #include "AccountDeletionDao.h"
 #include "ChatManageController.h"
 #include "EncryptUtil.h"
-#include "HeartbeatManager.h"
 #include "LoginDao.h"
 #include "Logger.h"
 
@@ -44,8 +43,6 @@ Json::Value AccountDeletionService::deleteAccount(
     if (result != AccountDeletionResult::Success)
         return response(104, u8"账户注销失败，请稍后重试");
 
-    HeartbeatManager::GetInstance().handleDisconnect(userName);
-    if (auto* server = ChatWSServer::GetInstance(); server != nullptr)
-        server->closeConnectionByUser(userName);
+    ChatWSServer::closeConnectionByUser(userName);
     return response(100, u8"账户已注销");
 }

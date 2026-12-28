@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <unordered_map>
 #include <ctime>  // 用于时间类型（数据库 DATETIME 对应 C++ tm 结构体）
 #include <sstream>
 #include <iomanip>
@@ -11,7 +12,9 @@ class FriendRelationDao
 public:
 	FriendRelationDao();
 	//获取该账号所有对应状态好友 state（0=待验证，1=已通过，2=已拒绝，3=已拉黑）
-	void getAllFriendWithUserId(const std::string& userId, const int& state,std::vector <UserInfo> &userInfoList)const;
+	void getAllFriendWithUserId(const std::string& userId, const int& state,
+        std::vector<UserInfo>& userInfoList,
+        std::unordered_map<std::string, std::string>* remarks = nullptr) const;
 	// Insert or reuse an application. -2: accepted, -3: reverse pending.
 	int insertFriendApply(const FriendRelation& friendRelation) const;
 	//更新好友申请状态 传入唯一ID和状态值

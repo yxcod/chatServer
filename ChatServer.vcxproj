@@ -338,6 +338,8 @@
     <ClInclude Include="GroupMsgReadDao.h" />
     <ClInclude Include="GroupMsgReadModel.h" />
     <ClInclude Include="GroupService.h" />
+    <ClInclude Include="ChatQuery.h" />
+    <ClInclude Include="SingleNode.h" />
     <ClInclude Include="HeartbeatManager.h" />
     <ClInclude Include="ImageControl.h" />
     <ClInclude Include="JwtTokenUtil.h" />

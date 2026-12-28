@@ -12,9 +12,6 @@ public:
 	//修改个人信息
 	Json::Value modifyUserInfo(const Json::Value& userInfo);
 
-	// 心跳检测：前端每隔5秒调用一次，传入 userName，更新在线状态
-	void handleHeartbeat(const std::string& userName);
-	
 private:
 	//获取备注
 };

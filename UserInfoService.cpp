@@ -2,7 +2,6 @@
 #include "ChatService.h"
 #include <unordered_map>
 #include <mutex>
-#include "HeartbeatManager.h"
 #include "LoginDao.h"
 
 Json::Value UserInfoService::getUserAllInfo(const std::string& userId, const std::string& viewer)
@@ -34,7 +33,8 @@ Json::Value UserInfoService::getUserAllInfo(const std::string& userId, const std
 	jsonObj["modifyTime"] = userinfo.getModifyTime();
 	if (viewer != userId) return jsonObj;
     std::vector<UserInfo> friendList;
-	friendRelation.getAllFriendWithUserId(userId, 1, friendList);
+	std::unordered_map<std::string, std::string> remarks;
+	friendRelation.getAllFriendWithUserId(userId, 1, friendList, &remarks);
 	Json::Value FriendListarr(Json::arrayValue);
 	for (const auto& friendInfo : friendList)
 	{
@@ -46,7 +46,7 @@ Json::Value UserInfoService::getUserAllInfo(const std::string& userId, const std
 		jsonfriendObj["region"] = friendInfo.getRegion();
 		jsonfriendObj["onlineStatus"] = friendInfo.getState()==1 ? true : false;
 		jsonfriendObj["signature"] = friendInfo.getSignature();
-		jsonfriendObj["remark"] = friendRelation.getFriendRemark(userId, friendInfo.getUserAccount());
+		jsonfriendObj["remark"] = remarks.at(friendInfo.getUserAccount());
 		jsonfriendObj["modifyTime"] = friendInfo.getModifyTime();
 		FriendListarr.append(jsonfriendObj);
 	}
@@ -90,13 +90,4 @@ Json::Value UserInfoService::modifyUserInfo(const Json::Value& userInfo)
 		jsonObj["code"] = 100;
 	}
 	return jsonObj;
-}
-
-void UserInfoService::handleHeartbeat(const std::string& userName)
-{
-	if (userName.empty() || !LoginDao().isAccountActive(userName))
-	{
-		return;
-	}
-	HeartbeatManager::GetInstance().handleHeartbeat(userName);
 }

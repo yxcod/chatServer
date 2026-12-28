@@ -4,6 +4,6 @@
 namespace plans {
 struct PlanService {
     static Json::Value handle(const Json::Value&,const std::string&);
-    static void tick();
+    static bool tick(); // true if a full batch was processed
 };
 }

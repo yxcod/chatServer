@@ -423,13 +423,13 @@ V PlanService::handle(const V& b,const string& actor) {
     notify.send(out.get("id","").asString());
     return out;
 }
-void PlanService::tick() {
+bool PlanService::tick() {
     for (int i=0;i<50;++i) {
         auto db=DatabaseConnectionPool::instance().acquire();
         db->setAutoCommit(false);
         auto now=clockMs(*db);
         auto id=one(*db,"SELECT id FROM qx_plan WHERE next_ms<=? ORDER BY next_ms,id LIMIT 1 FOR UPDATE SKIP LOCKED",{to_string(now)});
-        if (id.empty()) {db->commit();return;}
+        if (id.empty()) {db->commit();return false;}
         auto p=PlanDao::load(*db,id,true);
         if (one(*db,"SELECT 1 FROM login WHERE userAccount=? AND isBan=0",{p.owner}).empty()) {
             write(*db,"UPDATE qx_plan SET next_ms=NULL WHERE id=?",{id});
@@ -458,5 +458,6 @@ void PlanService::tick() {
         notify.names.erase(std::unique(notify.names.begin(),notify.names.end()),notify.names.end());
         notify.send(id);
     }
+    return true;
 }
 }

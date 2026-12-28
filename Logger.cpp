@@ -1,5 +1,7 @@
 #include "MediaStorage.h"
 #include "Logger.h"
+#include "SingleNode.h"
+#include <trantor/net/EventLoopThread.h>
 #include "CrashHandler.h"
 
 #include <algorithm>
@@ -96,9 +98,31 @@ void Logger::initService()
 
     auto& app = drogon::app();
     auto* loop = app.getLoop();
-    // 每 5 秒检查一次心跳超时（你可以根据需要调整周期）
-    loop->runEvery(5.0, []() {
-        HeartbeatManager::GetInstance().checkHeartbeatTimeout();
+    // Initialize before accepting traffic, and after the database pool.
+    single_node::chat();
+    single_node::reads();
+    HeartbeatManager::GetInstance();
+    static trantor::EventLoopThread presence("presence");
+    presence.run();
+    presence.getLoop()->runEvery(0.5, [] { HeartbeatManager::flush(); });
+    loop->runEvery(1.0, [] { HeartbeatManager::checkHeartbeatTimeout(); });
+    loop->runEvery(60.0, [] {
+        using namespace single_node;
+        const auto logQueue = [](const char* name, const Workers& q) {
+            LOG_INFO << "[single-node] " << name << " pending=" << q.pending.load()
+                     << " completed=" << q.completed.load() << " slow=" << q.slow.load()
+                     << " failed=" << q.failed.load() << " rejected=" << q.rejected.load();
+        };
+        logQueue("chat", chat());
+        logQueue("reads", reads());
+        LOG_INFO << "[single-node] pings=" << stats.pings.load()
+                 << " expired=" << stats.expired.load() << " busy=" << stats.busy.load()
+                 << " slowClients=" << stats.slowClients.load()
+                 << " presenceRetries=" << stats.presenceRetries.load()
+                 << " slowDbWaits=" << stats.slowDbWaits.load()
+                 << " dbTimeouts=" << stats.dbTimeouts.load()
+                 << " planBatches=" << stats.planBatches.load()
+                 << " giftBatches=" << stats.giftBatches.load();
     });
 
     drogon::app().registerHandler(

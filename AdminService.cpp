@@ -2,6 +2,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 #endif
 #include "AdminService.h"
+#include "SingleNode.h"
 #include "AccessPolicy.h"
 #include "MediaAccessDao.h"
 #include "MediaStorage.h"
@@ -685,6 +686,25 @@ bool allowRequest(const drogon::HttpRequestPtr& req, const std::string& actor)
     }
     return true;
 }
+// Self-schedule after completion: never overlap a settlement with its successor.
+void runBatch(trantor::EventLoop* loop, bool plansOnly)
+{
+    bool full = false;
+    try {
+        if (plansOnly) {
+            full = plans::PlanService::tick();
+            if (full) ++single_node::stats.planBatches;
+        } else {
+            ChatWSServer::notifySystemNotices(points::PointsDao::expire(&full));
+            if (full) ++single_node::stats.giftBatches;
+        }
+    } catch (...) {
+        full = false;
+        LOG_ERROR << (plansOnly ? "Plan reminders failed" : "Points settlement failed")
+                  << "; check database and system_notice.sql";
+    }
+    loop->runAfter(full ? 0.25 : 15.0, [loop, plansOnly] { runBatch(loop, plansOnly); });
+}
 }
 
 void install()
@@ -724,18 +744,10 @@ void install()
     }, {Post});
     static trantor::EventLoopThread settlement;
     settlement.run();
-    auto expirePoints = [] {
-        try { ChatWSServer::notifySystemNotices(points::PointsDao::expire()); }
-        catch (...) { LOG_ERROR << "Points settlement failed; check points.sql and system_notice.sql"; }
-    };
-    settlement.getLoop()->queueInLoop(expirePoints);
-    settlement.getLoop()->runEvery(15.0,expirePoints);
+    settlement.getLoop()->queueInLoop([] { runBatch(settlement.getLoop(), false); });
     static trantor::EventLoopThread planLoop;
     planLoop.run();
-    planLoop.getLoop()->runEvery(15.0, [] {
-        try { plans::PlanService::tick(); }
-        catch (...) { LOG_ERROR << "Plan reminders failed; check plan.sql and system_notice.sql"; }
-    });
+    planLoop.getLoop()->runAfter(15.0, [] { runBatch(planLoop.getLoop(), true); });
     static trantor::EventLoopThread driveLoop;
     driveLoop.run();
     driveLoop.getLoop()->runEvery(60.0, [] {

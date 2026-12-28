@@ -30,15 +30,14 @@ public:
         WS_PATH_ADD("/api/game");
     WS_PATH_LIST_END
 
-    // 提供获取实例的静态函数
-    static ChatWSServer* GetInstance();
+    friend class HeartbeatManager;
 
     static std::vector<std::string> onlineAccounts();
     static std::unique_lock<std::shared_mutex> tryLockOffline(const std::string& account);
     static void disconnectForSafety();
     static void revokeAccount(const std::string& account);
     // 按用户关闭 WebSocket 连接
-    static void closeConnectionByUser(const std::string& userName, bool invalidate = false);
+    static void closeConnectionByUser(const std::string& userName, bool invalidate = false, bool onlyExpired = false);
 
     // 通知在线群成员：群主或管理员已删除该群全部聊天记录。
     static void notifyGroupHistoryDeleted(
@@ -96,5 +95,5 @@ public:
 private:
     static void broadcastPresence(const std::string& userName, bool isOnline);
 
-    static ChatWSServer* instance_;
+    static void processMessage(const WebSocketConnectionPtr& conn, Json::Value& jsonMsg, const std::string& msgType);
 };

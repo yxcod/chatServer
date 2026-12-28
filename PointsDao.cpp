@@ -628,12 +628,14 @@ Result PointsDao::execute(const Command& c) {
     db.commit();
     return out;
 }
-std::vector<string> PointsDao::expire() {
+std::vector<string> PointsDao::expire(bool* full) {
+    if (full) *full = false;
     Args recipients;
     auto db=DatabaseConnectionPool::instance().acquire();
     db->setAutoCommit(false);
     // Bound each transaction and permit more than one server instance.
-    for (int i=0;i<50;i++) {
+    constexpr int batchSize = 50;
+    for (int i=0;i<batchSize;i++) {
         auto now=clockMs(*db);
         auto id=one(*db,"SELECT id FROM point_gift WHERE state='open' AND expires_ms<=? "
                         "ORDER BY expires_ms LIMIT 1 FOR UPDATE SKIP LOCKED",{to_string(now)});
@@ -641,6 +643,7 @@ std::vector<string> PointsDao::expire() {
         auto g=loadGift(*db,id,true);
         refund(*db,g,now,"expired",recipients);
         db->commit();
+        if (full && i + 1 == batchSize) *full = true;
     }
     return recipients;
 }

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "GroupMessageDao.h"
 #include "GroupMsgReadDao.h"
 #include <stdexcept>
@@ -42,21 +43,23 @@ bool GroupMessageDao::insertMessageBundle(
         const uint64_t serverMsgId = idResult->getUInt64("id");
         msg.setMsgId(serverMsgId);
 
-        if (!readModels.empty())
+        // Keep all batches inside the message + conversation transaction.
+        for (size_t base = 0; base < readModels.size(); base += 128)
         {
-            std::unique_ptr<sql::PreparedStatement> readStmt(
-                con->prepareStatement(
-                    "INSERT INTO groupMsgRead (msgId, userId, readTime) VALUES (?, ?, ?)"));
-            for (const auto& readModel : readModels)
+            const size_t count = (std::min)(size_t{128}, readModels.size() - base);
+            std::string query = "INSERT INTO groupMsgRead (msgId, userId, readTime) VALUES (?, ?, ?)";
+            for (size_t i = 1; i < count; ++i) query += ",(?, ?, ?)";
+            std::unique_ptr<sql::PreparedStatement> readStmt(con->prepareStatement(query));
+            unsigned slot = 1;
+            for (size_t i = 0; i < count; ++i)
             {
-                readStmt->setUInt64(1, serverMsgId);
-                readStmt->setString(2, readModel.getUserId());
-                readStmt->setUInt64(3, readModel.getReadTime());
-                if (readStmt->executeUpdate() <= 0)
-                {
-                    throw std::runtime_error("failed to insert group read status");
-                }
+                const auto& readModel = readModels[base + i];
+                readStmt->setUInt64(slot++, serverMsgId);
+                readStmt->setString(slot++, readModel.getUserId());
+                readStmt->setUInt64(slot++, readModel.getReadTime());
             }
+            if (readStmt->executeUpdate() != static_cast<int>(count))
+                throw std::runtime_error("failed to insert group read status");
         }
 
         std::unique_ptr<sql::PreparedStatement> conversationStmt(

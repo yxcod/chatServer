@@ -1,36 +1,56 @@
 #pragma once
-#include <unordered_map>
-#include <mutex>
+#include <chrono>
+#include <iterator>
+#include <list>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
-class HeartbeatManager
-{
+// Serialized with onlineUsers by connMutex. No database work under that lock.
+// All leases have the same lifetime, so renewal moves a node to the tail in O(1).
+class HeartbeatManager {
 public:
-    // 单例获取
+    using Clock = std::chrono::steady_clock;
+    using Changes = std::unordered_map<std::string,bool>;
     static HeartbeatManager& GetInstance();
-
-    // 前端每隔几秒调用一次，传入 userName，记录心跳并标记在线
-    void handleHeartbeat(const std::string& userName);
-
-    // WebSocket 断开时立即清理状态，保证后续重连可以重新写入在线状态。
-    void handleDisconnect(const std::string& userName);
-
-    // 由服务器定时器周期性调用，检查心跳超时并更新离线
-    void checkHeartbeatTimeout();
-
+    void connected(const std::string& user, Clock::time_point now = Clock::now()) {
+        if (renew(user,now)) return;
+        order.push_back({user,now});
+        active.emplace(user,std::prev(order.end()));
+        dirty[user] = true;
+    }
+    bool renew(const std::string& user, Clock::time_point now = Clock::now()) {
+        auto found = active.find(user);
+        if (found == active.end()) return false;
+        found->second->seen = now;
+        order.splice(order.end(), order, found->second);
+        return true;
+    }
+    void disconnected(const std::string& user) {
+        const auto it = active.find(user);
+        if (it == active.end()) return;
+        order.erase(it->second);
+        active.erase(it);
+        dirty[user] = false;
+    }
+    std::string oldestExpired(Clock::time_point now = Clock::now()) const {
+        if (order.empty() || now-order.front().seen <= std::chrono::seconds(30)) return {};
+        return order.front().user;
+    }
+    Changes takeChanges(size_t limit) {
+        Changes batch;
+        while (batch.size()<limit && !dirty.empty()) batch.insert(dirty.extract(dirty.begin()));
+        return batch;
+    }
+    void retry(Changes& failed) {
+        // A reconnect during a failed write must win over the old offline job.
+        dirty.merge(failed);
+    }
+    static void checkHeartbeatTimeout();
+    static void flush();
 private:
-    HeartbeatManager();
-    ~HeartbeatManager();
-
-    HeartbeatManager(const HeartbeatManager&) = delete;
-    HeartbeatManager& operator=(const HeartbeatManager&) = delete;
-    HeartbeatManager(HeartbeatManager&&) = delete;
-    HeartbeatManager& operator=(HeartbeatManager&&) = delete;
-
-private:
-    std::unordered_map<std::string, uint64_t> m_lastHeartbeat;
-    // 最近一次已写入数据库为在线(state=1)的时间
-    std::unordered_map<std::string, uint64_t> m_lastDbOnline;
-    std::mutex m_hbMutex;
-    static constexpr uint64_t m_timeoutSeconds = 30; // 超过20秒视为离线
+    struct Entry { std::string user; Clock::time_point seen; };
+    std::list<Entry> order;
+    std::unordered_map<std::string,std::list<Entry>::iterator> active;
+    Changes dirty;
 };

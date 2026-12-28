@@ -1,6 +1,5 @@
 #include "FriendRelationDao.h"
 #include "UserInfoDao.h"
-#include "UserBlockDao.h"
 
 namespace
 {
@@ -24,14 +23,18 @@ FriendRelationDao::FriendRelationDao()
 {
 }
 
-void FriendRelationDao::getAllFriendWithUserId(const std::string& userId, const int& state, std::vector<UserInfo>& userInfoList) const
+void FriendRelationDao::getAllFriendWithUserId(const std::string& userId, const int& state,
+    std::vector<UserInfo>& userInfoList, std::unordered_map<std::string, std::string>* remarks) const
 {
     std::string selectSql =
-        "SELECT a.* FROM userinfo a "
+        "SELECT a.*,COALESCE(CASE WHEN b.toUserId=a.userName THEN b.toRemark ELSE b.fromRemark END,'') "
+        "AS viewerRemark FROM userinfo a "
         "JOIN friendrelation b "
         "  ON (b.fromUserId = ? AND a.userName = b.toUserId) "
         "  OR (b.toUserId = ? AND a.userName = b.fromUserId) "
-        "WHERE b.status = ? AND a.userName != ?;";
+        "WHERE b.status = ? AND a.userName != ? "
+        "AND NOT EXISTS (SELECT 1 FROM userBlock x WHERE x.blockerUserName=? AND x.blockedUserName=a.userName) "
+        "AND NOT EXISTS (SELECT 1 FROM userBlock x WHERE x.blockerUserName=a.userName AND x.blockedUserName=?)";
 
     auto con = Logger::GetInstance().createConnection();
 
@@ -43,6 +46,8 @@ void FriendRelationDao::getAllFriendWithUserId(const std::string& userId, const 
         pstmt->setString(2, userId);
         pstmt->setUInt(3, state);
         pstmt->setString(4, userId);
+        pstmt->setString(5, userId);
+        pstmt->setString(6, userId);
 
         std::unique_ptr<sql::ResultSet> res(pstmt->executeQuery());
         while (res->next())
@@ -58,11 +63,8 @@ void FriendRelationDao::getAllFriendWithUserId(const std::string& userId, const 
             userInfo.setCreateTime(res->getUInt64("createTime"));
             userInfo.setState(res->getUInt("state"));
             userInfo.setModifyTime(res->getUInt64("modifyTime"));
-            if (!UserBlockDao().isBlockedEitherDirection(
-                    userId, userInfo.getUserAccount()))
-            {
-                userInfoVector.push_back(userInfo);
-            }
+            if (remarks) (*remarks)[userInfo.getUserAccount()] = res->getString("viewerRemark").asStdString();
+            userInfoVector.push_back(userInfo);
         }
     }
     catch (const std::exception& error)
@@ -503,14 +505,12 @@ bool FriendRelationDao::hasAcceptedRelation(const std::string& userId1, const st
         "WHERE ((fromUserId = ? AND toUserId = ?) "
         "    OR (fromUserId = ? AND toUserId = ?)) "
         "  AND status = ? "
+        "  AND NOT EXISTS (SELECT 1 FROM userBlock WHERE blockerUserName=? AND blockedUserName=?) "
+        "  AND NOT EXISTS (SELECT 1 FROM userBlock WHERE blockerUserName=? AND blockedUserName=?) "
         "LIMIT 1";
 
     try
     {
-        if (UserBlockDao().isBlockedEitherDirection(userId1, userId2))
-        {
-            return false;
-        }
         auto con = Logger::GetInstance().createConnection();
         if (!con)
         {
@@ -524,6 +524,10 @@ bool FriendRelationDao::hasAcceptedRelation(const std::string& userId1, const st
         pstmt->setString(3, userId2);
         pstmt->setString(4, userId1);
         pstmt->setUInt(5, static_cast<unsigned int>(FriendRelation::RelationStatus::ACCEPTED));
+        pstmt->setString(6, userId1);
+        pstmt->setString(7, userId2);
+        pstmt->setString(8, userId2);
+        pstmt->setString(9, userId1);
         std::unique_ptr<sql::ResultSet> res(pstmt->executeQuery());
         return res && res->next();
     }

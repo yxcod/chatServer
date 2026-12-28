@@ -3,6 +3,7 @@
 #include <openssl/md5.h>
 #include <string>
 #include "ChatService.h"
+#include "ChatQuery.h"
 #include "JwtTokenUtil.h"
 using namespace drogon;
 using namespace drogon::orm;
@@ -26,19 +27,20 @@ public:
 				callback(HttpResponse::newHttpJsonResponse(response_data));
 				return;
 			}
-			ChatService chatService;
-			callback(HttpResponse::newHttpJsonResponse(chatService.getConversions(*json)));
+            single_node::query(req, callback, [json] {
+                return HttpResponse::newHttpJsonResponse(ChatService().getConversions(*json));
+            });
 
 
 		}
 	void getUnReadMessage(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& callback)
 	{
-		callback(privateHistoryResponse(req, true));
+		single_node::query(req, callback, [req] { return privateHistoryResponse(req, true); });
 	}
 
 	void getRecentChatRecords(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& callback)
 	{
-		callback(privateHistoryResponse(req, false));
+		single_node::query(req, callback, [req] { return privateHistoryResponse(req, false); });
 	}
 
 	void deletePrivateChatHistory(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& callback)
