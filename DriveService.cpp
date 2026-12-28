@@ -1,0 +1,396 @@
+#include "DriveService.h"
+#include "LargeTransfer.h"
+#include "AccessPolicy.h"
+#include "DatabaseConnectionPool.h"
+#include "MediaStorage.h"
+#include <drogon/utils/Utilities.h>
+#include <jdbc/cppconn/prepared_statement.h>
+#include <jdbc/cppconn/resultset.h>
+#include <algorithm>
+#include <vector>
+#include <memory>
+#include <set>
+namespace drive {
+namespace {
+using std::string;
+using Number=std::int64_t;
+using V=Json::Value;
+using Db = sql::Connection;
+using Row = sql::ResultSet;
+using Args = std::vector<string>;
+using std::to_string;
+auto prepare(Db& db, const string& query, const Args& args) {
+    std::unique_ptr<sql::PreparedStatement> cmd(db.prepareStatement(query));
+    unsigned i = 0;
+    for (auto& a : args) cmd->setString(++i, a);
+    return cmd;
+}
+template<class F> void read(Db& db, const string& query, const Args& args, F consume) {
+    auto cmd = prepare(db,query,args);
+    std::unique_ptr<Row> rows(cmd->executeQuery());
+    while (rows->next()) consume(*rows);
+}
+string col(Row& r, int i) { return r.getString(i).asStdString(); }
+string one(Db& db, const string& query, const Args& args = {}) {
+    string value;
+    read(db,query,args,[&](Row& r){ value=col(r,1); });
+    return value;
+}
+int write(Db& db, const string& query, const Args& args) {
+    return prepare(db,query,args)->executeUpdate();
+}
+Number clockMs(Db& db) {
+    return std::stoll(one(db,"SELECT CAST(UNIX_TIMESTAMP(NOW(3))*1000 AS SIGNED)"));
+}
+void check(bool ok, int code=403) { if (!ok) throw code; }
+
+string field(const V& v,const string& k,size_t limit,bool optional=false) {
+    check(v.isObject(),400);
+    if (optional && !v.isMember(k)) return "";
+    check(v[k].isString(),400);
+    auto s=v[k].asString();
+    check(s.size()<=limit && s.find('\0')==string::npos &&
+         (optional || s.find_first_not_of(" \r\n\t")!=string::npos),400);
+    return s;
+}
+string uuid() {
+    auto s=drogon::utils::getUuid();
+    s.erase(std::remove(s.begin(),s.end(),'-'),s.end());
+    std::transform(s.begin(),s.end(),s.begin(),[](char c){return c>='A'&&c<='F'?char(c+32):c;});
+    return s;
+}
+bool friends(Db& db,const string& a,const string& b) {
+    return !one(db,"SELECT 1 FROM friendrelation WHERE status=1 AND ((fromUserId=? AND toUserId=?) OR "
+         "(fromUserId=? AND toUserId=?)) LIMIT 1",{a,b,b,a}).empty();
+}
+bool blocked(Db& db,const string& a,const string& b) {
+    return !one(db,"SELECT 1 FROM userBlock WHERE (blockerUserName=? AND blockedUserName=?) OR "
+         "(blockerUserName=? AND blockedUserName=?) LIMIT 1",{a,b,b,a}).empty();
+}
+bool inGroup(Db& db,const string& a,const string& g) {
+    return !one(db,"SELECT 1 FROM groupMember m JOIN groupChat g ON m.groupId=g.groupId WHERE "
+        "m.userId=? AND m.groupId=? AND m.isQuit=0 AND g.isActive=1",{a,g}).empty();
+}
+constexpr Number day=86400000;
+using Entry=DriveModel;
+using Share=DriveShareModel;
+const string columns="id,owner_name,parent_id,title,object_id,digest,bytes_total,state,starred,request_id,created_ms,touched_ms";
+const string grants="token,entry_id,sender,audience,target,can_copy,expires_ms,created_ms";
+struct DriveDao {
+    static std::vector<Entry> files(Db& db,const string& where,const Args& args) {
+        std::vector<Entry> result;
+        read(db,"SELECT "+columns+" FROM qx_drive WHERE "+where,args,[&](Row& r){
+            result.push_back({col(r,1),col(r,2),col(r,3),col(r,4),col(r,5),col(r,6),
+                r.getInt64(7),col(r,8),r.getInt64(9)!=0,col(r,10),r.getInt64(11),r.getInt64(12)});
+        });
+        return result;
+    }
+    static Entry get(Db& db,const string& id,bool lock=true) {
+        auto rows=files(db,lock?"id=? FOR UPDATE":"id=?",{id});
+        check(!rows.empty(),404);
+        return rows.front();
+    }
+    static std::vector<Share> shares(Db& db,const string& where,const Args& args) {
+        std::vector<Share> result;
+        read(db,"SELECT "+grants+" FROM qx_drive_share WHERE "+where,args,[&](Row& r){
+            result.push_back({col(r,1),col(r,2),col(r,3),col(r,4),col(r,5),
+                r.getInt64(6)!=0,r.getInt64(7),r.getInt64(8)});
+        });
+        return result;
+    }
+    static void insert(Db& db,const Entry& f) {
+        write(db,"INSERT INTO qx_drive("+columns+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            {f.id,f.owner,f.parent,f.name,f.object,f.digest,to_string(f.bytes),f.state,
+             "0",f.request,to_string(f.created),to_string(f.touched)});
+    }
+};
+void lockOwner(Db& db,const string& actor) {
+    // First read in every quota-changing transaction. The first consistent
+    // read must happen AFTER acquiring the account lock (InnoDB RR).
+    check(!actor.empty()&&!one(db,"SELECT 1 FROM login WHERE userAccount=? AND isBan=0 FOR UPDATE",{actor}).empty());
+}
+void uniqueName(Db& db,const Entry& f,const string& parent,const string& name){
+    if(!f.object.empty())return;
+    check(one(db,"SELECT 1 FROM qx_drive WHERE owner_name=? AND parent_id=? AND title=? AND object_id='' AND state='ready' AND id<>?",
+        {f.owner,parent,name,f.id}).empty(),409);
+}
+Number usage(Db& db,const string& actor) {
+    return std::stoll(one(db,"SELECT COALESCE(SUM(bytes_total),0) FROM qx_drive WHERE owner_name=? AND state<>'purging'",{actor}));
+}
+void reserve(Db& db,const string& actor,Number size) {
+    check(size<=quota-usage(db,actor),452);
+    check(std::stoll(one(db,"SELECT COUNT(*) FROM qx_drive WHERE owner_name=?",{actor}))<20000,453);
+}
+void parentOK(Db& db,const string& actor,string parent,const string& exclude={}) {
+    std::set<string> seen;
+    while(!parent.empty()) {
+        check(parent!=exclude && seen.insert(parent).second,409);
+        auto d=DriveDao::get(db,parent,false);
+        check(d.owner==actor && d.object.empty() && d.state=="ready");
+        parent=d.parent;
+    }
+}
+string title(const V& b) {
+    auto name=field(b,"name",180);
+    check(access_policy::safeSegment(name)&&name!="."&&name!="..",400);
+    return name;
+}
+media::Path relative(const Entry& f) {
+    return media::Path("driveData")/f.object.substr(0,2)/(f.object+".bin");
+}
+V info(const Entry& f) {
+    V v;
+    v["id"]=f.id;v["name"]=f.name;v["folder"]=f.object.empty();
+    v["parent"]=f.parent;v["bytes"]=Json::Int64(f.bytes);v["state"]=f.state;
+    v["star"]=f.star;v["created"]=Json::Int64(f.created);v["changed"]=Json::Int64(f.touched);
+    v["digest"]=f.digest;
+    return v;
+}
+bool permits(Db& db,const Share& g,const string& actor) {
+    if (actor==g.sender) return true;
+    if (blocked(db,g.sender,actor) || one(db,"SELECT 1 FROM login WHERE userAccount=? AND isBan=0",{g.sender}).empty()) return false;
+    if (g.scope=="friend") return g.target==actor && friends(db,actor,g.sender);
+    return g.scope=="group" && inGroup(db,actor,g.target) && inGroup(db,g.sender,g.target);
+}
+Entry resolve(Db& db,const string& actor,const string& id,const string& token,Share& g,bool copy=false) {
+    if (!token.empty()) {
+        auto links=DriveDao::shares(db,copy?"token=? FOR UPDATE":"token=?",{token});
+        check(!links.empty(),404);
+        g=links.front();
+        check((!g.expires||g.expires>clockMs(db)) && permits(db,g,actor),403);
+        check(!copy||(g.copy && actor!=g.sender));
+        check(id.empty()||id==g.entry);
+    }
+    auto f=DriveDao::get(db,token.empty()?id:g.entry,copy);
+    check(f.state=="ready"&&!f.object.empty()&&f.owner==(token.empty()?actor:g.sender));
+    return f;
+}
+V describe(const Share& g) {
+    V v;
+    v["token"]=g.token;v["target"]=g.target;v["owner"]=g.sender;v["scope"]=g.scope;
+    v["copy"]=g.copy;v["expires"]=Json::Int64(g.expires);v["created"]=Json::Int64(g.created);
+    return v;
+}
+V run(Db& db,const V& b,const string& actor) {
+    auto op=field(b,"op",20),id=field(b,"id",32,true),parent=field(b,"parent",32,true);
+    check(!actor.empty());
+    if(op!="list"&&op!="view"&&op!="shares") lockOwner(db,actor);
+    auto now=clockMs(db);
+    V out;out["code"]=100;
+    if(op=="list") {
+        out["quota"]=Json::Int64(quota);out["used"]=Json::Int64(usage(db,actor));
+        auto& a=out["items"];a=V(Json::arrayValue);
+        auto rows=DriveDao::files(db,"owner_name=? AND state<>'purging' AND id>? ORDER BY id LIMIT 301",
+            {actor,field(b,"after",32,true)});
+        for(auto& f:rows) {
+            if(a.size()>=300){out["after"]=rows[299].id;break;}
+            a.append(info(f));
+        }
+        return out;
+    }
+    if(op=="folder") {
+        parentOK(db,actor,parent);
+        auto name=title(b);
+        check(one(db,"SELECT 1 FROM qx_drive WHERE owner_name=? AND parent_id=? AND title=? AND object_id='' AND state='ready'",{actor,parent,name}).empty(),409);
+        reserve(db,actor,0);
+        Entry d{uuid(),actor,parent,name,"","",0,"ready",false,uuid(),now,now};
+        DriveDao::insert(db,d);out["item"]=info(d);return out;
+    }
+    if(op=="shares") {
+        auto& a=out["items"];a=V(Json::arrayValue);
+        const bool sent=b["sent"]==true;
+        string where=sent?"sender=?":"sender<>? AND ((audience='friend' AND target=?) OR (audience='group' AND target IN (SELECT CAST(groupId AS CHAR) FROM groupMember WHERE userId=? AND isQuit=0)))";
+        Args args=sent?Args{actor}:Args{actor,actor,actor};
+        args.push_back(to_string(now));
+        auto cursor=field(b,"after",32,true);
+        if(!cursor.empty())args.push_back(cursor);
+        auto rows=DriveDao::shares(db,"("+where+")"+
+            " AND (expires_ms=0 OR expires_ms>?)"+(cursor.empty()?"":" AND token>?")+" ORDER BY token LIMIT 61",args);
+        for(size_t i=0;i<rows.size();++i) {
+            if(i==60){out["after"]=rows[59].token;break;}
+            auto& g=rows[i];
+            if (!permits(db,g,actor)) continue;
+            auto f=DriveDao::get(db,g.entry,false);
+            if(f.state!="ready")continue;
+            V v=describe(g);v["item"]=info(f);a.append(v);
+        }
+        return out;
+    }
+    if(op=="revoke") {
+        write(db,"DELETE FROM qx_drive_share WHERE sender=? AND token=?",{actor,field(b,"token",32)});
+        return out;
+    }
+    if(op=="view"||op=="save") {
+        Share g;
+        auto f=resolve(db,actor,id,field(b,"token",32),g,op=="save");
+        if(op=="view"){out["share"]=describe(g);out["item"]=info(f);return out;}
+        parentOK(db,actor,parent);
+        auto prior=DriveDao::files(db,"owner_name=? AND digest=? AND state='ready' LIMIT 1",{actor,f.digest});
+        if(!prior.empty()){out["item"]=info(prior.front());out["existing"]=true;return out;}
+        reserve(db,actor,f.bytes);
+        f.owner=actor;f.id=uuid();f.parent=parent;f.star=false;f.created=f.touched=now;
+        f.request=uuid();
+        DriveDao::insert(db,f);out["item"]=info(f);return out;
+    }
+    if(op=="batch") {
+        check(b["ids"].isArray()&&b["ids"].size()&&b["ids"].size()<=100,400);
+        auto action=field(b,"action",16);
+        for(auto& key:b["ids"]) {
+            check(key.isString(),400);
+            auto f=DriveDao::get(db,key.asString());
+            check(f.owner==actor);
+            if(action=="restore"||action=="purge") {
+                check(f.state=="trash",409);
+                if(action=="purge")write(db,"UPDATE qx_drive SET state='purging',touched_ms=? WHERE id=?",{to_string(now),f.id});
+                else {
+                    check(f.touched+30*day>now,410);
+                    uniqueName(db,f,f.parent,f.name);
+                    write(db,"UPDATE qx_drive SET state='ready',touched_ms=? WHERE id=?",{to_string(now),f.id});
+                }
+                continue;
+            }
+            if(action=="cancel"){
+                check(f.state=="pending",409);
+                write(db,"UPDATE qx_drive SET state='purging',touched_ms=? WHERE id=?",{to_string(now),f.id});
+                continue;
+            }
+            check(f.state=="ready",409);
+            if(action=="trash") {
+                if(f.object.empty())check(one(db,"SELECT 1 FROM qx_drive WHERE parent_id=? AND state<>'purging' LIMIT 1",{f.id}).empty(),409);
+                write(db,"DELETE FROM qx_drive_share WHERE entry_id=?",{f.id});
+                write(db,"UPDATE qx_drive SET state='trash',touched_ms=? WHERE id=?",{to_string(now),f.id});
+            } else if(action=="move") {
+                parentOK(db,actor,parent,f.id);
+                uniqueName(db,f,parent,f.name);
+                write(db,"UPDATE qx_drive SET parent_id=? WHERE id=?",{parent,f.id});
+            } else if(action=="star") {
+                check(b["value"].isBool(),400);
+                write(db,"UPDATE qx_drive SET starred=? WHERE id=?",{b["value"].asBool()?"1":"0",f.id});
+            } else if(action=="rename") {
+                check(b["ids"].size()==1,400);
+                uniqueName(db,f,f.parent,title(b));
+                write(db,"UPDATE qx_drive SET title=? WHERE id=?",{title(b),f.id});
+            } else throw 400;
+        }
+        return out;
+    }
+    if(op=="share") {
+        auto f=DriveDao::get(db,id);
+        check(f.owner==actor && f.state=="ready" && !f.object.empty());
+        auto target=field(b,"target",64),scope=field(b,"scope",8);
+        check(b["days"].isInt()&&b["copy"].isBool(),400);
+        int days=b["days"].asInt();
+        check(days==0||days==1||days==7||days==30,400);
+        check(scope=="friend" ? actor!=target&&friends(db,actor,target)&&!blocked(db,actor,target) :
+            scope=="group"&&access_policy::groupNumber(target)&&inGroup(db,actor,target));
+        check(std::stoll(one(db,"SELECT COUNT(*) FROM qx_drive_share WHERE sender=?",{actor}))<2000,429);
+        auto token=uuid();
+        write(db,"INSERT INTO qx_drive_share("+grants+") VALUES(?,?,?,?,?,?,?,?)",
+            {token,id,actor,scope,target,b["copy"].asBool()?"1":"0",to_string(days?now+days*day:0),to_string(now)});
+        out["token"]=token;return out;
+    }
+    throw 400;
+}
+}
+Json::Value Service::handle(const V& b,const string& actor) {
+    auto db=DatabaseConnectionPool::instance().acquire();
+    db->setAutoCommit(false);
+    auto result=run(*db,b,actor);
+    db->commit();return result;
+}
+media::Path Service::download(const string& actor,const string& id,const string& token) {
+    check(!actor.empty()&&!id.empty()&&id.size()==32&&token.size()<=32);
+    auto db=DatabaseConnectionPool::instance().acquire();
+    db->setAutoCommit(false);
+    Share g;
+    auto f=resolve(*db,actor,id,token,g);
+    db->commit();
+    auto path=media::storage().find(relative(f));
+    check(!path.empty() && std::filesystem::file_size(path)==static_cast<media::Bytes>(f.bytes),503);
+    return path;
+}
+Json::Value Service::upload(const V& b,const string& actor,std::string_view data) {
+    const auto op=field(b,"op",10),request=field(b,"request",64),digest=field(b,"digest",64);
+    const auto name=title(b),parent=field(b,"parent",32,true);
+    transfer::Size size=0,offset=0;
+    check(!actor.empty()&&transfer::digestValid(request)&&transfer::digestValid(digest)&&
+        transfer::number(field(b,"size",16),size)&&size&&size<=quota&&
+        transfer::number(field(b,"offset",16),offset)&&offset<=size,400);
+    using A=media::Upload::Action;
+    check(op=="status"||op=="append"||op=="finish"||op=="cancel",400);
+    check(op=="append"?(!data.empty()&&data.size()<=transfer::chunk):data.empty(),400);
+    check(op!="finish"||offset==size,400);
+    auto db=DatabaseConnectionPool::instance().acquire();
+    db->setAutoCommit(false);
+    if(op=="status")lockOwner(*db,actor);
+    auto rows=DriveDao::files(*db,"owner_name=? AND request_id=? FOR UPDATE",{actor,request});
+    const auto now=clockMs(*db);
+    V out;out["code"]=100;out["sha256"]=digest;
+    if(rows.empty()) {
+        check(op=="status",409);
+        parentOK(*db,actor,parent);
+        auto existing=DriveDao::files(*db,"owner_name=? AND digest=? AND state='ready' LIMIT 1",{actor,digest});
+        if(!existing.empty()) {
+            check(existing.front().bytes==static_cast<Number>(size),409);
+            out["existing"]=true;out["complete"]=true;out["offset"]=Json::UInt64(size);
+            out["item"]=info(existing.front()); db->commit();return out;
+        }
+        check(one(*db,"SELECT 1 FROM qx_drive WHERE owner_name=? AND digest=? AND state='pending' LIMIT 1",{actor,digest}).empty(),409);
+        reserve(*db,actor,size);
+        auto id=uuid();
+        rows.push_back({id,actor,parent,name,id,digest,static_cast<Number>(size),"pending",false,request,now,now});
+        DriveDao::insert(*db,rows.front());
+    }
+    auto f=rows.front();
+    check(f.digest==digest&&f.bytes==static_cast<Number>(size),409);
+    if(f.state=="ready") {
+        out["complete"]=true;out["offset"]=Json::UInt64(size);out["item"]=info(f);
+        db->commit();return out;
+    }
+    check(f.state=="pending"&&f.parent==parent&&f.name==name,409);
+    auto action=op=="status"?A::status:op=="cancel"?A::cancel:op=="finish"?A::finish:A::append;
+    auto receipt=media::storage().transfer({relative(f),transfer::hash("drive:"+f.id),digest,size,offset,action,data,false});
+    check(receipt.code==100,receipt.code);
+    const bool ready=!receipt.file.empty();
+    f.state=ready?"ready":op=="cancel"?"purging":"pending";
+    if(f.state!="pending"||now-f.touched>60000)
+        write(*db,"UPDATE qx_drive SET state=?,touched_ms=? WHERE id=?",{f.state,to_string(now),f.id});
+    db->commit();
+    out["offset"]=Json::UInt64(receipt.offset);out["complete"]=ready;
+    out["item"]=info(f);
+    return out;
+}
+void Service::collect() {
+    for(int n=0;n<64;++n) {
+        auto db=DatabaseConnectionPool::instance().acquire();
+        db->setAutoCommit(false);
+        const auto now=clockMs(*db);
+        if(!n)write(*db,"DELETE FROM qx_drive_share WHERE expires_ms>0 AND expires_ms<=? LIMIT 500",{to_string(now)});
+        auto rows=DriveDao::files(*db,"(state='pending' AND touched_ms<?) OR (state='trash' AND touched_ms<?) OR "
+            "(state='purging' AND touched_ms<=?) ORDER BY touched_ms LIMIT 1 FOR UPDATE SKIP LOCKED",
+            {to_string(now-day),to_string(now-30*day),to_string(now)});
+        if(rows.empty()){db->commit();break;}
+        auto f=rows.front();
+        bool retry=false;
+        if(!f.object.empty()&&one(*db,"SELECT id FROM qx_drive WHERE object_id=? AND id<>? LIMIT 1 FOR UPDATE",{f.object,f.id}).empty()) {
+            // The last reference is locked. A new save must acquire the same
+            // source lock. No live object is removed while it can be shared.
+            if(f.object==f.id) {
+                auto result=media::storage().transfer({relative(f),transfer::hash("drive:"+f.id),f.digest,
+                    static_cast<media::Bytes>(f.bytes),0,media::Upload::Action::cancel,{},false});
+                retry=result.code!=100;
+            }
+            auto path=media::storage().find(relative(f));
+            if(!path.empty()) {
+                std::error_code ec;
+                std::filesystem::remove(path,ec);
+                if(ec)retry=true;
+                else media::discardDigest(path);
+            } else if(media::storage().status().missing)retry=true;
+        }
+        if(retry)write(*db,"UPDATE qx_drive SET state='purging',touched_ms=? WHERE id=?",{to_string(now+600000),f.id});
+        else write(*db,"DELETE FROM qx_drive WHERE id=?",{f.id});
+        db->commit();
+    }
+}
+}

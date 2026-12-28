@@ -117,6 +117,13 @@ AccountDeletionResult AccountDeletionDao::deleteAccount(
         executeForUser(*connection,
             "DELETE FROM pushDeviceRegistration WHERE userName = ?", userName);
 
+        // Unlink grants in this transaction. Shared content is removed only
+        // when no other account owns a copy.
+        executeForUserTwice(*connection,
+            "DELETE FROM qx_drive_share WHERE sender=? OR (audience='friend' AND target=?)", userName);
+        executeForUser(*connection,
+            "UPDATE qx_drive SET state='purging',touched_ms=0 WHERE owner_name=?", userName);
+
         // The private inbox belongs only to this account. Financial ledger rows are independent.
         executeForUser(*connection,
             "DELETE FROM system_notice_state WHERE owner_id = (SELECT id FROM login WHERE userAccount = ?)",

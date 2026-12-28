@@ -85,7 +85,13 @@
     <ClInclude Include="PlanService.h">
       <Filter>源文件</Filter>
     </ClInclude>
+    <ClInclude Include="DriveService.h">
+      <Filter>源文件</Filter>
+    </ClInclude>
     <ClInclude Include="PlanModel.h">
+      <Filter>源文件</Filter>
+    </ClInclude>
+    <ClInclude Include="DriveModel.h">
       <Filter>源文件</Filter>
     </ClInclude>
     <ClInclude Include="LoginDao.h">
@@ -300,6 +306,9 @@
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="PlanService.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="DriveService.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="LoginDao.cpp">

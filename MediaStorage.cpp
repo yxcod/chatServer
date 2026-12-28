@@ -63,7 +63,7 @@ bool newRoot(const Path &p) {
 bool valid(const Path &p) {
     auto it = p.begin();
     if (it == p.end() || (*it != "imageData" && *it != "videoData" && *it != "audioData" &&
-                          *it != "fileData" && *it != "planData" && *it != "groupResourceData"))
+                          *it != "fileData" && *it != "driveData" && *it != "planData" && *it != "groupResourceData"))
         return false;
     int count = 0;
     for (; it != p.end(); ++it) {
@@ -601,7 +601,7 @@ string verifiedDigest(const Path& p) {
 Receipt Storage::transfer(const Upload& u) {
     using Action=Upload::Action;
     if (!valid(u.relative) || !transfer::digestValid(u.accountKey) || !transfer::digestValid(u.digest) ||
-        !u.total || u.total>transfer::limit || u.offset>u.total ||
+        !u.total || u.total>(*u.relative.begin()=="driveData"?5ULL*1024*1024*1024:transfer::limit) || u.offset>u.total ||
         (u.action==Action::append && (u.data.empty() || u.data.size()>transfer::chunk ||
                                      u.data.size()>u.total-u.offset))) return {400};
     unique_lock<mutex> admission(impl->admissions[stripe(u.accountKey)],defer_lock);

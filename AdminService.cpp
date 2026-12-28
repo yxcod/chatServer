@@ -19,6 +19,7 @@
 #include "ThemePackStore.h"
 #include "SystemNoticeService.h"
 #include "PlanService.h"
+#include "DriveService.h"
 #include "ChatManageController.h"
 #include "Logger.h"
 #include <trantor/net/EventLoopThread.h>
@@ -735,6 +736,23 @@ void install()
         try { plans::PlanService::tick(); }
         catch (...) { LOG_ERROR << "Plan reminders failed; check plan.sql and system_notice.sql"; }
     });
+    static trantor::EventLoopThread driveLoop;
+    driveLoop.run();
+    driveLoop.getLoop()->runEvery(60.0, [] {
+        try { drive::Service::collect(); }
+        catch (...) { LOG_ERROR << "Drive cleanup failed; check drive.sql"; }
+    });
+    app().registerHandler("/api/drive", [](const HttpRequestPtr &req, Callback &&cb) {
+        Value data;
+        try {
+            require(req->body().size()<=32768);
+            auto b=req->getJsonObject();
+            require(b && b->isObject());
+            data=drive::Service::handle(*b,req->attributes()->get<std::string>("verified-actor"));
+        } catch(int status){data["code"]=status;}
+        catch(...){data["code"]=503; LOG_ERROR << "Drive operation unavailable";}
+        reply(cb,200,data);
+    }, {Post});
     app().registerHandler("/api/plan", [](const HttpRequestPtr &req, Callback &&cb) {
         Value data;
         try {

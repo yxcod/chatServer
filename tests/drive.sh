@@ -1,0 +1,167 @@
+#!/bin/sh
+# Run the actual service in isolation against an in-memory SQL adapter.
+# The SQLite harness checks rollback but cannot reproduce MySQL row locks.
+set -eu
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cp Drive*.h LargeTransfer.h AccessPolicy.h MediaStorage.h "$tmp"
+sed 's/media::storage()/media::fakeStorage()/g; /^#include <drogon/d; /^#include <jdbc/d' DriveService.cpp > "$tmp/drive.cpp"
+cat > "$tmp/DatabaseConnectionPool.h" <<'CPP'
+#include <sqlite3.h>
+#include <memory>
+#include <iostream>
+#include <cassert>
+#include <string>
+#include <vector>
+#include "MediaStorage.h"
+using J=Json::Value;
+using std::string;
+static sqlite3* db;
+static int64_t nowMs=100;
+static void exec(const char* sql){
+    char* msg=nullptr;
+    if(sqlite3_exec(db,sql,nullptr,nullptr,&msg)!=SQLITE_OK)throw std::runtime_error(msg);
+}
+namespace sql {
+struct ResultSet {
+    sqlite3_stmt* stmt;
+    struct Text{ string s; string asStdString(){return s;} };
+    Text getString(int i){return {reinterpret_cast<const char*>(sqlite3_column_text(stmt,i-1))};}
+    bool isNull(int i){return sqlite3_column_type(stmt,i-1)==SQLITE_NULL;}
+    int64_t getInt64(int i){return sqlite3_column_int64(stmt,i-1);}
+    bool next(){return sqlite3_step(stmt)==SQLITE_ROW;}
+};
+struct PreparedStatement {
+    sqlite3_stmt* stmt=nullptr;
+    PreparedStatement(string q){
+        if(q.find("UNIX_TIMESTAMP")!=string::npos) q="SELECT "+std::to_string(nowMs);
+        if(q.find("DELETE FROM qx_drive_share WHERE expires_ms")==0)q.resize(q.find(" LIMIT"));
+        if(auto i=q.find(" FOR ");i!=string::npos)q.resize(i);
+        if(sqlite3_prepare_v2(db,q.c_str(),-1,&stmt,nullptr)!=SQLITE_OK)
+            throw std::runtime_error(q+sqlite3_errmsg(db));
+    }
+    ~PreparedStatement(){sqlite3_finalize(stmt);}
+    void setString(int i,const string& s){sqlite3_bind_text(stmt,i,s.c_str(),-1,SQLITE_TRANSIENT);}
+    ResultSet* executeQuery(){return new ResultSet{stmt};}
+    int executeUpdate(){
+        if(sqlite3_step(stmt)!=SQLITE_DONE)throw std::runtime_error(sqlite3_errmsg(db));
+        return sqlite3_changes(db);
+    }
+};
+class Connection{
+public:
+    PreparedStatement* prepareStatement(string q){return new PreparedStatement(q);}
+    void setAutoCommit(bool){exec("BEGIN");}
+    void commit(){exec("COMMIT");}
+    ~Connection(){if(!sqlite3_get_autocommit(db))exec("ROLLBACK");}
+};
+}
+struct DatabaseConnectionPool{
+    static DatabaseConnectionPool instance(){return {};}
+    auto acquire(){return std::make_unique<sql::Connection>();}
+};
+namespace drogon::utils{
+string getUuid(){static int i;return string(30,'a')+std::to_string(++i+10);}
+}
+namespace media {
+Storage& fakeStorage(){
+    static Storage t(std::filesystem::current_path(),[]{return std::vector<Disk>{{"C","C",std::filesystem::current_path(),true}};},[](const Path&){return reserve*2;});
+    return t;
+}
+}
+
+CPP
+cat >>"$tmp/drive.cpp" <<'CPP'
+int main(){
+    sqlite3_open(":memory:",&db);
+    exec(R"(
+CREATE TABLE login(userAccount TEXT, id INTEGER, isBan INTEGER);
+INSERT INTO login VALUES('a',1,0),('b',2,0),('c',3,0);
+CREATE TABLE friendrelation(fromUserId TEXT,toUserId TEXT,status INTEGER);
+INSERT INTO friendrelation VALUES('a','b',1),('a','c',1);
+CREATE TABLE userBlock(blockerUserName TEXT,blockedUserName TEXT);
+CREATE TABLE groupChat(groupId INTEGER,isActive INTEGER);
+CREATE TABLE groupMember(groupId INTEGER,userId TEXT,isQuit INTEGER);
+INSERT INTO groupChat VALUES(42,1);
+INSERT INTO groupMember VALUES(42,'a',0),(42,'c',0);
+CREATE TABLE qx_drive(id TEXT PRIMARY KEY,owner_name TEXT,parent_id TEXT,title TEXT,object_id TEXT,digest TEXT,bytes_total INTEGER,state TEXT,starred INTEGER,request_id TEXT,created_ms INTEGER,touched_ms INTEGER,UNIQUE(owner_name,request_id));
+CREATE TABLE qx_drive_share(token TEXT PRIMARY KEY,entry_id TEXT,sender TEXT,audience TEXT,target TEXT,can_copy INTEGER,expires_ms INTEGER,created_ms INTEGER);
+)");
+    using D=drive::Service;
+    auto call=[](string user,string op,J q=J(),int code=100){
+        q["op"]=op;
+        try{auto x=D::handle(q,user);assert(code==100);return x;}
+        catch(int c){assert(c==code);return J();}
+    };
+    media::fakeStorage().start();
+    assert(access_policy::protectedRoute("/api/drive") && access_policy::protectedRoute("/api/drive/download"));
+    J q;
+    q["name"]="trip";auto folder=call("a","folder",q)["item"]["id"];
+    q["name"]="film.mp4";q["parent"]=folder;
+    q["request"]=transfer::hash("job");q["digest"]=transfer::hash("video");q["size"]="5";q["offset"]="0";
+    q["op"]="status";D::upload(q,"a","");
+    assert(call("a","list")["used"].asInt64()==5);
+    J other=q;other["request"]=transfer::hash("second");
+    try{D::upload(other,"a","");assert(false);}catch(int c){assert(c==409);}
+    assert(call("a","list")["used"].asInt64()==5);
+    J big=q;big["digest"]=transfer::hash("big content");big["size"]=std::to_string(drive::quota);big["request"]=transfer::hash("big");
+    try{D::upload(big,"a","");assert(false);}catch(int c){assert(c==452);}
+    q["op"]="append";D::upload(q,"a","video");D::upload(q,"a","video");
+    q["op"]="finish";q["offset"]="5";
+    auto item=D::upload(q,"a","")["item"];
+    assert(item==D::upload(q,"a","")["item"]);
+    auto id=item["id"].asString();
+    assert(D::upload(other,"a","")["existing"].asBool());
+    auto path=D::download("a",id,"");
+    J ops;ops["ids"].append(id);ops["ids"].append("missing");ops["action"]="trash";
+    call("a","batch",ops,404);
+    assert(D::download("a",id,"")==path);
+    ops["ids"].resize(1);call("a","batch",ops);
+    ops["action"]="restore";call("a","batch",ops);
+    assert(D::download("a",id,"")==path);
+    try{D::download("b",id,"");assert(false);}catch(int c){assert(c==403);}
+    J g;g["scope"]="friend";g["id"]=id;g["copy"]=false;g["target"]="b";g["days"]=7;
+    call("b","share",g,403);
+    J view;view["token"]=call("a","share",g)["token"];
+    call("b","view",view);call("c","view",view,403);
+    assert(D::download("b",id,view["token"].asString())==path);
+    exec("INSERT INTO userBlock VALUES('b','a')");
+    call("b","view",view,403);
+    exec("DELETE FROM userBlock");
+    call("b","save",view,403);
+    assert(call("b","shares")["items"].size()==1);
+    call("a","revoke",view);call("b","view",view,404);
+    g["copy"]=true;g["scope"]="group";g["target"]="42";
+    view["token"]=call("a","share",g)["token"];
+    call("c","view",view);
+    exec("UPDATE groupMember SET isQuit=1 WHERE userId='c'");
+    call("c","view",view,403);call("c","save",view,403);
+    exec("UPDATE groupMember SET isQuit=0");
+    big.removeMember("parent");
+    D::upload(big,"c","");
+    assert(call("c","list")["used"].asInt64()==drive::quota);
+    call("c","save",view,452);
+    big["op"]="cancel";D::upload(big,"c","");D::collect();
+    auto saved=call("c","save",view)["item"]["id"].asString();
+    assert(call("c","save",view)["existing"].asBool());
+    assert(call("c","list")["used"].asInt64()==5);
+    nowMs+=8LL*86400000;
+    call("c","view",view,403);
+    J a;a["ids"].append(folder);a["action"]="move";a["parent"]=folder;
+    call("a","batch",a,409);
+    a["action"]="trash";call("a","batch",a,409);
+    a["ids"][0]=id;call("b","batch",a,403);call("a","batch",a);
+    assert(call("a","list")["used"].asInt64()==5);
+    a["action"]="purge";call("a","batch",a);D::collect();
+    assert(call("a","list")["used"].asInt64()==0);
+    assert(D::download("c",saved,"")==path);
+    a["ids"][0]=saved;a["action"]="trash";call("c","batch",a);
+    nowMs+=31LL*86400000;D::collect();
+    assert(!std::filesystem::exists(path));
+    std::cout<<"drive: OK\n";
+}
+CPP
+${CXX:-c++} -std=c++17 -I/opt/homebrew/include -L/opt/homebrew/lib "$tmp/drive.cpp" MediaStorage.cpp -I"${OPENSSL_PREFIX:-/opt/homebrew/opt/openssl@3}/include" -L"${OPENSSL_PREFIX:-/opt/homebrew/opt/openssl@3}/lib" -lcrypto -ljsoncpp -lsqlite3 -o "$tmp/check"
+cd "$tmp"
+./check

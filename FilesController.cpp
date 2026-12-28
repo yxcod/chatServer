@@ -4,6 +4,7 @@
 #include "GroupMemberDao.h"
 #include "GroupResourceController.h"
 #include "LargeTransfer.h"
+#include "DriveService.h"
 #include <atomic>
 #include "MediaStorage.h"
 #include "ImageThumbnail.h"
@@ -797,6 +798,27 @@ HttpResponsePtr transferRequest(const HttpRequestPtr& req) {
     return HttpResponse::newHttpJsonResponse(value);
 }
 }
+void FilesController::driveFile(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb) {
+    HttpResponsePtr response;
+    try {
+        auto path=drive::Service::download(req->attributes()->get<std::string>("verified-actor"),
+            req->getParameter("id"),req->getParameter("share"));
+        if(req->getParameter("thumb")=="1"){
+            if(std::filesystem::file_size(path)>64ULL*1024*1024)throw 413;
+            std::ifstream input(path,std::ios::binary);
+            char data[16]{};
+            input.read(data,sizeof(data));
+            auto mime=detectImageMime(std::string_view(data,static_cast<size_t>(input.gcount())));
+            if(mime.empty())throw 415;
+            serveImage(req,path,mime,std::move(cb));
+            return;
+        }
+        response=rangedMedia(req,path,"application/octet-stream");
+        response->addHeader("Content-Disposition","attachment");
+    } catch(int code){response=transferError(code);}
+    catch(...){response=transferError(503);}
+    cb(response);
+}
 void FilesController::transferFile(const HttpRequestPtr& req,
                                   std::function<void(const HttpResponsePtr&)>&& callback) {
     // Bounded admission; hashing a multi-GB upload must not starve the IO loop or appends.
@@ -807,7 +829,15 @@ void FilesController::transferFile(const HttpRequestPtr& req,
     auto& worker=req->getParameter("op")=="finish"?commits:chunks;
     worker.runTaskInQueue([req,cb=std::move(callback)] {
         HttpResponsePtr response;
-        try { response=transferRequest(req); }
+        try {
+            if(req->getParameter("kind")=="drive"){
+                Json::Value b;
+                for(auto key:{"request","size","name","parent","offset","op"})b[key]=req->getParameter(key);
+                b["digest"]=req->getHeader("X-File-SHA256");
+                response=HttpResponse::newHttpJsonResponse(drive::Service::upload(b,
+                    req->attributes()->get<std::string>("verified-actor"),req->body()));
+            } else response=transferRequest(req);
+        }
         catch (int code) { response=transferError(code); }
         catch (...) { response=transferError(503); }
         --queued;

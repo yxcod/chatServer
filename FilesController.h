@@ -17,6 +17,7 @@ namespace api {
 	class FilesController : public drogon::HttpController<FilesController> {
 	public:
 		METHOD_LIST_BEGIN
+        ADD_METHOD_TO(FilesController::driveFile, "/api/drive/download", Get, Head);
         ADD_METHOD_TO(FilesController::transferFile, "/api/transfer", Post);
 		ADD_METHOD_TO(FilesController::downloadFile, "/api/bigFile/download", Get);
 		ADD_METHOD_TO(FilesController::upLoadFile, "/api/bigFile/upload", Post);
@@ -29,6 +30,7 @@ namespace api {
 		ADD_METHOD_TO(FilesController::loadChatFile, "/api/file/download", Get);
 		ADD_METHOD_TO(FilesController::upLoadChatFile, "/api/file/upload", Post);
 		METHOD_LIST_END
+        void driveFile(const HttpRequestPtr&,std::function<void(const HttpResponsePtr&)>&&);
         void transferFile(const HttpRequestPtr& req,
             std::function<void(const HttpResponsePtr&)>&& callback);
 		//文件下载
