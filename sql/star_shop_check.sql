@@ -10,12 +10,15 @@ WITH orders AS (
    SUM(-e.delta) OVER (PARTITION BY o.owner_id,o.suite ORDER BY o.entry_id) AS spent,
    BIT_OR(granted) OVER (PARTITION BY o.owner_id,o.suite ORDER BY entry_id
      ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prior_mask,
-   ELT(suite,588,688,628)+0 AS cap
- FROM star_order o JOIN point_entry e ON e.id=o.entry_id
+   c.bundle_price AS cap
+ FROM star_order o
+ JOIN point_entry e ON e.id=o.entry_id
+ LEFT JOIN star_suite_catalog c ON c.suite_id=o.suite
 )
 SELECT entry_id FROM orders WHERE catalog=1 AND (
+ cap IS NULL OR
  spent>cap OR (prior_mask & granted)<>0 OR
- paid<>LEAST(cap-spent+paid,ELT(part+1,cap,218,168,128,138,108)+0) OR
+ paid<=0 OR
  granted<>IF(spent=cap,31 ^ prior_mask,1 << (part-1)));
 WITH slots AS (
  SELECT 1 AS k UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5

@@ -6,6 +6,7 @@
 #include <jdbc/cppconn/resultset.h>
 #include <algorithm>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <charconv>
 
@@ -238,10 +239,176 @@ void history(Db& db, const Command& c, Result& out) {
         out.entries.push_back(e);
     });
 }
+// Built-in fallback catalog when star_suite_catalog has not yet been migrated.
+std::vector<StarSuiteCatalogModel> builtinCatalog() {
+    static const struct Seed {
+        int id; const char* name; const char* tagline; const char* badge;
+        int price; const char* pieces[5]; const char* wall; const char* theme;
+    } seeds[defaultSuiteCount] = {
+        {1, u8"浅海鲸歌", u8"潮汐青 · 珍珠气泡 · 浮光掠影", u8"人气首发", 588,
+         {u8"潮汐青", u8"浅海鲸歌", u8"海盐珍珠", u8"贝壳花冠", u8"水珠飞溅"}, "asset:bg0",
+         R"({"darkLocked":false,"accentLight":"#007B8A","accentDark":"#67EFE6","accentEndLight":"#0EA5B7","accentEndDark":"#22D3EE","highlight":"#79EEE6","lightBg":"#E4F8FA","darkBg":"#072128","deep":"#073F49","motif":"oceanBubbles","iconPack":1})"},
+        {2, u8"星环漫游", u8"星夜紫 · 银河雪山 · 流星微光", u8"暗夜限定", 688,
+         {u8"星夜紫", u8"星环漫游", u8"星河之约", u8"行星轨道", u8"星芒散落"}, "asset:bg1",
+         R"({"darkLocked":true,"accentLight":"#6D3FD1","accentDark":"#CDB2FF","accentEndLight":"#9353F5","accentEndDark":"#9D73F9","highlight":"#D9C2FF","lightBg":"#EEE8FC","darkBg":"#0F122B","deep":"#332059","motif":"cosmicStars","iconPack":2})"},
+        {3, u8"樱糖云梦", u8"蜜桃粉 · 樱花云堡 · 落樱丝带", u8"浪漫甜系", 628,
+         {u8"蜜桃粉", u8"樱糖云梦", u8"丝带物语", u8"樱花蝴蝶结", u8"樱花飘落"}, "asset:bg2",
+         R"({"darkLocked":false,"accentLight":"#C0386B","accentDark":"#FFB2CE","accentEndLight":"#EC5C8F","accentEndDark":"#F472B6","highlight":"#FFB6D1","lightBg":"#FFEEF6","darkBg":"#291321","deep":"#572239","motif":"sakuraPetals","iconPack":3})"},
+        {4, u8"苍穹跃迁", u8"量子深空 · 轨道空间站 · 全息跃迁", u8"硬核科幻", 728,
+         {u8"量子深空", u8"苍穹跃迁", u8"曲率脉冲", u8"轨道雷达环", u8"全息雷达"}, "asset:bg3",
+         R"({"darkLocked":true,"accentLight":"#0284C7","accentDark":"#38E8FF","accentEndLight":"#06B6D4","accentEndDark":"#3B82F6","highlight":"#A5F3FC","lightBg":"#E6F4FA","darkBg":"#060D1A","deep":"#052138","motif":"quantumOrbit","iconPack":4})"},
+        {5, u8"星海晨曦", u8"白银星舰 · 太阳帆晨曦 · 明快未来", u8"白银未来", 698,
+         {u8"银翼太空", u8"星海晨曦", u8"银翼光匣", u8"太阳帆金环", u8"星尘推进"}, "asset:bg4",
+         R"({"darkLocked":false,"accentLight":"#1D63DC","accentDark":"#7DD3FC","accentEndLight":"#0EA5E9","accentEndDark":"#38BDF8","highlight":"#F59E0B","lightBg":"#EDF4FA","darkBg":"#0D1B2E","deep":"#0F2544","motif":"silverAurora","iconPack":5})"},
+        {6, u8"夏森幽语", u8"盛夏绿林 · 丁达尔光束 · 萤火清溪", u8"森系治愈", 658,
+         {u8"夏木青", u8"夏森幽语", u8"露叶青瓷", u8"绿叶萤环", u8"林叶萤火"}, "asset:bg5",
+         R"({"darkLocked":false,"accentLight":"#15803D","accentDark":"#6EE7B7","accentEndLight":"#10B981","accentEndDark":"#34D399","highlight":"#BEF264","lightBg":"#ECFDF3","darkBg":"#081C12","deep":"#0E3522","motif":"summerForest","iconPack":6})"},
+        {7, u8"初夏绮梦", u8"朝露蔷薇 · 丁香彩霞 · 蝶舞星纱", u8"青春少女", 688,
+         {u8"绮梦霞", u8"初夏绮梦", u8"幻彩蝶语", u8"星纱花冠", u8"蝶舞星芒"}, "asset:bg6",
+         R"({"darkLocked":false,"accentLight":"#D9468F","accentDark":"#F9A8D4","accentEndLight":"#9333EA","accentEndDark":"#D8B4FE","highlight":"#FDE68A","lightBg":"#FDF2F8","darkBg":"#1E1024","deep":"#4A1942","motif":"youthfulPrism","iconPack":7})"},
+    };
+    std::vector<StarSuiteCatalogModel> rows;
+    for (int i = 0; i < defaultSuiteCount; ++i) {
+        StarSuiteCatalogModel m;
+        m.suiteId = seeds[i].id;
+        m.name = seeds[i].name;
+        m.tagline = seeds[i].tagline;
+        m.badgeLabel = seeds[i].badge;
+        m.bundlePrice = seeds[i].price;
+        for (int k = 0; k < 5; ++k) {
+            m.piecePrices[k] = piecePrices[k];
+            m.pieceNames[k] = seeds[i].pieces[k];
+        }
+        m.wallpaperUrl = seeds[i].wall;
+        m.themeJson = seeds[i].theme;
+        m.status = 1;
+        m.sortOrder = (i + 1) * 10;
+        rows.push_back(std::move(m));
+    }
+    return rows;
+}
+
+std::array<int,5> parsePiecePrices(const string& csv) {
+    std::array<int,5> out{218,168,128,138,108};
+    std::stringstream ss(csv);
+    string tok;
+    int idx = 0;
+    while (idx < 5 && std::getline(ss, tok, ',')) {
+        try {
+            const int v = std::stoi(tok);
+            if (v > 0 && v <= 1000000) out[idx] = v;
+        } catch (...) {}
+        ++idx;
+    }
+    return out;
+}
+
+std::array<string,5> parsePieceNames(const string& joined, const string& fallbackName) {
+    static const char* suffixes[5] = {u8"配色", u8"壁纸", u8"气泡", u8"头像框", u8"特效"};
+    std::array<string,5> out;
+    std::stringstream ss(joined);
+    string tok;
+    int idx = 0;
+    while (idx < 5 && std::getline(ss, tok, '|')) {
+        out[idx] = tok;
+        ++idx;
+    }
+    for (int k = 0; k < 5; ++k) {
+        if (out[k].empty()) out[k] = fallbackName + suffixes[k];
+    }
+    return out;
+}
+
+std::vector<StarSuiteCatalogModel> loadCatalog(Db& db) {
+    std::vector<StarSuiteCatalogModel> rows;
+    try {
+        read(db,
+             "SELECT suite_id,name,tagline,badge_label,bundle_price,piece_prices,piece_names,"
+             "wallpaper_url,theme_json,status,sort_order,updated_ms "
+             "FROM star_suite_catalog ORDER BY sort_order ASC, suite_id ASC",
+             {}, [&](Row& r) {
+            StarSuiteCatalogModel m;
+            m.suiteId = r.getInt(1);
+            m.name = col(r,2);
+            m.tagline = col(r,3);
+            m.badgeLabel = col(r,4);
+            m.bundlePrice = r.getInt(5);
+            m.piecePrices = parsePiecePrices(col(r,6));
+            m.pieceNames = parsePieceNames(col(r,7), m.name);
+            m.wallpaperUrl = col(r,8);
+            m.themeJson = col(r,9);
+            m.status = r.getInt(10);
+            m.sortOrder = r.getInt(11);
+            m.updatedMs = r.getInt64(12);
+            if (m.suiteId >= 1 && m.suiteId <= maxSuiteId && m.bundlePrice > 0) {
+                rows.push_back(std::move(m));
+            }
+        });
+    } catch (...) {
+        return builtinCatalog();
+    }
+    return rows.empty() ? builtinCatalog() : rows;
+}
+
+const StarSuiteCatalogModel* findSuite(const std::vector<StarSuiteCatalogModel>& rows, int id) {
+    for (const auto& s : rows) if (s.suiteId == id) return &s;
+    return nullptr;
+}
+
+void saveCatalogSuite(Db& db, const Command& c, Result& out) {
+    check(!c.admin.empty(), 403);
+    const auto now = clockMs(db);
+    auto m = c.catalogEdit;
+    if (c.op == "catalogToggle") {
+        check(m.suiteId >= 1 && m.suiteId <= maxSuiteId, 400);
+        check(m.status == 0 || m.status == 1, 400);
+        const int updated = write(db,
+            "UPDATE star_suite_catalog SET status=?, updated_ms=? WHERE suite_id=?",
+            {to_string(m.status), to_string(now), to_string(m.suiteId)});
+        check(updated == 1, 404);
+        write(db, "INSERT INTO admin_event(at_ms,kind,actor,account,reason) VALUES(?,?,?,?,?)",
+            {to_string(now), "shopToggle", c.admin, "",
+             string("suite#") + to_string(m.suiteId) + (m.status == 1 ? u8" 上架" : u8" 下架")});
+        out.catalogSuites = loadCatalog(db);
+        return;
+    }
+    if (m.suiteId == 0) {
+        const auto maxStr = one(db, "SELECT COALESCE(MAX(suite_id), 0) FROM star_suite_catalog");
+        m.suiteId = (maxStr.empty() ? 0 : std::stoi(maxStr)) + 1;
+    }
+    check(m.suiteId >= 1 && m.suiteId <= maxSuiteId, 400);
+    string priceCsv;
+    string namesJoined;
+    for (int k = 0; k < 5; ++k) {
+        if (k > 0) { priceCsv += ","; namesJoined += "|"; }
+        priceCsv += to_string(m.piecePrices[k]);
+        namesJoined += m.pieceNames[k];
+    }
+    write(db,
+          "INSERT INTO star_suite_catalog "
+          "(suite_id,name,tagline,badge_label,bundle_price,piece_prices,piece_names,"
+          "wallpaper_url,theme_json,status,sort_order,updated_ms) "
+          "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
+          "ON DUPLICATE KEY UPDATE "
+          "name=VALUES(name),tagline=VALUES(tagline),badge_label=VALUES(badge_label),"
+          "bundle_price=VALUES(bundle_price),piece_prices=VALUES(piece_prices),"
+          "piece_names=VALUES(piece_names),wallpaper_url=VALUES(wallpaper_url),"
+          "theme_json=VALUES(theme_json),status=VALUES(status),"
+          "sort_order=VALUES(sort_order),updated_ms=VALUES(updated_ms)",
+          {to_string(m.suiteId), m.name, m.tagline, m.badgeLabel,
+           to_string(m.bundlePrice), priceCsv, namesJoined,
+           m.wallpaperUrl, m.themeJson, to_string(m.status),
+           to_string(m.sortOrder), to_string(now)});
+    write(db, "INSERT INTO admin_event(at_ms,kind,actor,account,reason) VALUES(?,?,?,?,?)",
+        {to_string(now), "shopSave", c.admin, "",
+         string("suite#") + to_string(m.suiteId) + " " + m.name + " " + to_string(m.bundlePrice)});
+    out.catalogSuites = loadCatalog(db);
+}
+
 // Same lock order as gifts and admin adjustments: account, then wallet.
 // A purchase row and its ledger entry together represent a permanent grant.
-// At most 15 rows per account, so no mutable second balance/ownership cache.
 void loadShop(Db& db, Result& out) {
+    out.catalogSuites = loadCatalog(db);
     const auto& owner=out.wallet.owner;
     auto& w=out.outfit;
     w.owner=owner;
@@ -261,12 +428,11 @@ void loadShop(Db& db, Result& out) {
         e.id=o.entryId; e.delta=r.getInt(6); e.after=r.getInt64(7); e.key=col(r,8);
         e.note=col(r,9); e.created=r.getInt64(10); e.owner=col(r,11); e.kind=col(r,12);
         check(e.owner==owner && e.kind=="deduct" && e.key.rfind("shop:",0)==0 &&
-              e.delta<0 && e.delta>=-1000000 && o.suite>=1 && o.suite<=3 &&
+              e.delta<0 && e.delta>=-1000000 && o.suite>=1 && o.suite<=maxSuiteId &&
               o.part>=0 && o.part<=5 && o.granted>=1 && o.granted<=31,500);
-        const auto i=o.suite-1;
-        check(!(out.unlocked[i]&o.granted),500);
-        out.unlocked[i]|=o.granted;
-        out.spent[i]-=e.delta;
+        check(!(out.unlocked[o.suite]&o.granted),500);
+        out.unlocked[o.suite]|=o.granted;
+        out.spent[o.suite]-=e.delta;
         out.orders.push_back(o);
     });
     const auto balance=one(db,"SELECT balance FROM point_wallet WHERE owner_id=?",{owner});
@@ -280,23 +446,26 @@ void buy(Db& db,const Command& c,Result& out) {
         out.receipt=o.entryId;
         return;
     }
-    const int i=c.suite-1;
+    const auto* item = findSuite(out.catalogSuites, c.suite);
+    check(item != nullptr && item->status == 1, 409);
     const int wanted=c.part==0?31:1<<(c.part-1);
-    const int mask=out.unlocked[i];
-    const int due=bundlePrices[i]-out.spent[i];
+    const int mask=out.unlocked[c.suite];
+    const int due=item->bundlePrice-out.spent[c.suite];
     check(c.catalog==catalogVersion && due>0 && (mask&wanted)!=wanted,409);
-    const int cost=c.part==0?due:(std::min)(due,piecePrices[c.part-1]);
+    const int cost=c.part==0?due:(std::min)(due,item->piecePrices[c.part-1]);
     check(cost==c.amount,409); // never charge against a stale confirmation
     const int granted=(cost==due?31:wanted)&~mask;
     check(granted!=0 && cost>0,409);
-    post(db,out.wallet.owner,"deduct",-cost,"",c.key,c.note,clockMs(db));
+    static const string parts[]={u8"完整套装",u8"应用配色",u8"聊天背景",u8"聊天气泡",u8"头像框",u8"按键特效"};
+    const string note = item->name + " · " + parts[c.part];
+    post(db,out.wallet.owner,"deduct",-cost,"",c.key,note,clockMs(db));
     auto id=one(db,"SELECT LAST_INSERT_ID()");
     check(write(db,"INSERT INTO star_order(entry_id,owner_id,suite,part,catalog,granted) "
                    "VALUES(?,?,?,?,?,?)",{id,out.wallet.owner,to_string(c.suite),to_string(c.part),
                    to_string(c.catalog),to_string(granted)})==1,500);
     out.receipt=id;
     out.orders.clear();
-    out.unlocked={}; out.spent={};
+    out.unlocked.clear(); out.spent.clear();
     loadShop(db,out);
     check(!out.orders.empty() && out.orders.front().entryId==id,500);
 }
@@ -308,7 +477,7 @@ void wear(Db& db,const Command& c,Result& out) {
     Args args{w.owner};
     for(int k=0;k<5;++k) {
         const int s=styles[k];
-        check(s==0 || (out.unlocked[s-1]&(1<<k)));
+        check(s==0 || (out.unlocked[s]&(1<<k)));
         args.push_back(to_string(s));
     }
     check(write(db,"INSERT INTO star_outfit(owner_id,palette,wallpaper,bubble,frame,tap,revision) "
@@ -400,6 +569,12 @@ Result PointsDao::execute(const Command& c) {
     auto& db=*conn;
     db.setAutoCommit(false);
     Result out;
+    if (c.op=="catalogList" || c.op=="catalogSave" || c.op=="catalogToggle") {
+        if (c.op=="catalogList") out.catalogSuites = loadCatalog(db);
+        else saveCatalogSuite(db, c, out);
+        db.commit();
+        return out;
+    }
     string account;
     const auto targetId=resolve(db,c,out,account);
     const auto& owner=out.wallet.owner;

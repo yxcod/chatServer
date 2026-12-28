@@ -1,8 +1,10 @@
 #include "PointsService.h"
 #include "PointsDao.h"
+#include "ThemePackStore.h"
 #include "AccessPolicy.h"
 #include "ChatManageController.h"
 #include <algorithm>
+#include <memory>
 
 namespace points {
 namespace {
@@ -31,6 +33,65 @@ Command parse(const Json::Value& q, const string& actor, const string& admin) {
         valid(!actor.empty() && admin.empty() && field(q,"account")==actor);
     }
     if (!admin.empty()) {
+        if (c.op=="catalogList" || c.op=="packScan") return c;
+        if (c.op=="packPreview") {
+            c.key = field(q, "packId");
+            valid(theme_packs::validPackId(c.key));
+            return c;
+        }
+        if (c.op=="packPublish") {
+            c.key = field(q, "packId");
+            valid(theme_packs::validPackId(c.key));
+            c.catalogEdit.suiteId = q.isMember("suiteId") ? indexOf(q["suiteId"], maxSuiteId) : 0;
+            c.catalogEdit.bundlePrice = q.isMember("bundlePrice") ? positive(q["bundlePrice"], 1000000) : 0;
+            c.catalogEdit.status = q.isMember("status") ? indexOf(q["status"], 1) : 1;
+            c.catalogEdit.sortOrder = q.isMember("sortOrder") ? indexOf(q["sortOrder"], 100000) : -1;
+            return c;
+        }
+        if (c.op=="catalogToggle") {
+            c.catalogEdit.suiteId = positive(q["suiteId"], maxSuiteId);
+            c.catalogEdit.status = indexOf(q["status"], 1);
+            return c;
+        }
+        if (c.op=="catalogSave") {
+            auto& m = c.catalogEdit;
+            m.suiteId = q.isMember("suiteId") ? indexOf(q["suiteId"], maxSuiteId) : 0;
+            m.name = field(q, "name");
+            m.tagline = field(q, "tagline");
+            m.badgeLabel = field(q, "badge");
+            m.wallpaperUrl = field(q, "wallpaperUrl");
+            m.bundlePrice = positive(q["bundlePrice"], 1000000);
+            m.status = q.isMember("status") ? indexOf(q["status"], 1) : 1;
+            m.sortOrder = q.isMember("sortOrder") ? indexOf(q["sortOrder"], 100000) : 100;
+            valid(!m.name.empty() && m.name.size() <= 64 &&
+                  m.tagline.size() <= 128 && m.badgeLabel.size() <= 32 &&
+                  m.wallpaperUrl.size() <= 512);
+            valid(m.wallpaperUrl.empty() ||
+                  m.wallpaperUrl.rfind("asset:bg", 0) == 0 ||
+                  m.wallpaperUrl.rfind("pack://", 0) == 0 ||
+                  m.wallpaperUrl.rfind("https://", 0) == 0);
+            if (q.isMember("piecePrices")) {
+                valid(q["piecePrices"].isArray() && q["piecePrices"].size() == 5);
+                for (int k = 0; k < 5; ++k) m.piecePrices[k] = positive(q["piecePrices"][k], 1000000);
+            }
+            if (q.isMember("pieceNames")) {
+                valid(q["pieceNames"].isArray() && q["pieceNames"].size() == 5);
+                for (int k = 0; k < 5; ++k) {
+                    valid(q["pieceNames"][k].isString());
+                    m.pieceNames[k] = q["pieceNames"][k].asString();
+                    valid(m.pieceNames[k].size() <= 48 && m.pieceNames[k].find('|') == string::npos);
+                }
+            }
+            if (q.isMember("theme") && q["theme"].isObject()) {
+                Json::StreamWriterBuilder w;
+                w["indentation"] = "";
+                m.themeJson = Json::writeString(w, q["theme"]);
+                valid(m.themeJson.size() <= 32768);
+            } else {
+                m.themeJson = "{}";
+            }
+            return c;
+        }
         c.owner=field(q,"id");
         valid(access_policy::positiveId(c.owner) &&
               (c.op=="list" || c.op=="grant" || c.op=="deduct"));
@@ -45,20 +106,17 @@ Command parse(const Json::Value& q, const string& actor, const string& admin) {
     } else if (!actor.empty() && c.op=="wearStyle") {
         const auto& styles=q["styles"];
         valid(styles.isArray() && styles.size()==5);
-        for(int k=0;k<5;++k) c.outfit.styles[k]=indexOf(styles[k],3);
+        for(int k=0;k<5;++k) c.outfit.styles[k]=indexOf(styles[k],maxSuiteId);
         c.outfit.revision=indexOf(q["revision"],2147483647);
         return c;
     } else if (!actor.empty() && c.op=="buyStyle") {
-        c.suite=positive(q["suite"],3);
+        c.suite=positive(q["suite"],maxSuiteId);
         c.part=indexOf(q["part"],5);
         c.catalog=positive(q["catalog"],1000000);
         c.amount=positive(q["amount"],1000000);
         c.key=field(q,"key");
         valid(c.key.size()==32 && c.key.find_first_not_of("0123456789abcdef")==string::npos);
         c.key="shop:"+c.key;
-        static const string suites[]={u8"浅海鲸歌",u8"星环漫游",u8"樱糖云梦"};
-        static const string parts[]={u8"完整套装",u8"应用配色",u8"聊天背景",u8"聊天气泡",u8"头像框",u8"按键特效"};
-        c.note=suites[c.suite-1]+" · "+parts[c.part];
         return c;
     } else valid(!actor.empty() && (c.op=="list" || c.op=="balance" || c.op=="send" ||
                                   c.op=="detail" || c.op=="claim" || c.op=="return"));
@@ -96,6 +154,104 @@ Command parse(const Json::Value& q, const string& actor, const string& admin) {
 }
 Json::Value PointsService::handle(const Json::Value& q,const string& actor,const string& admin) {
     auto c=parse(q,actor,admin);
+    if (!admin.empty() && c.op == "packPreview") {
+        theme_packs::ScannedPack sp;
+        if (!theme_packs::loadOnePack(c.key, sp) || sp.wallpaperRel.empty()) throw 404;
+        std::filesystem::path filePath;
+        std::string mime;
+        if (!theme_packs::resolveFile(sp.packId, sp.wallpaperRel, filePath, mime)) throw 404;
+        std::string bytes;
+        if (!theme_packs::readBinaryFile(filePath, 4ULL * 1024 * 1024, bytes)) throw 404;
+        Json::Value out;
+        out["code"] = 100;
+        out["packId"] = sp.packId;
+        out["dataUrl"] = "data:" + mime + ";base64," + theme_packs::base64Encode(bytes);
+        return out;
+    }
+    if (!admin.empty() && c.op == "packPublish") {
+        Command listCmd;
+        listCmd.admin = admin;
+        listCmd.op = "catalogList";
+        const auto current = PointsDao::execute(listCmd);
+        const auto scanned = theme_packs::scanAll(current.catalogSuites);
+        const theme_packs::ScannedPack* target = nullptr;
+        for (const auto& sp : scanned) {
+            if (sp.packId == c.key && sp.error.empty()) {
+                target = &sp;
+                break;
+            }
+        }
+        if (!target) throw 404;
+        Command saveCmd;
+        saveCmd.admin = admin;
+        saveCmd.op = "catalogSave";
+        auto& m = saveCmd.catalogEdit;
+        m.suiteId = c.catalogEdit.suiteId > 0
+            ? c.catalogEdit.suiteId
+            : (target->matchedSuiteId > 0 ? target->matchedSuiteId : target->suggestedSuiteId);
+        m.name = target->name;
+        m.tagline = target->tagline;
+        m.badgeLabel = target->badge;
+        m.bundlePrice = c.catalogEdit.bundlePrice > 0 ? c.catalogEdit.bundlePrice : target->bundlePrice;
+        m.piecePrices = target->piecePrices;
+        m.pieceNames = target->pieceNames;
+        m.wallpaperUrl = target->wallpaperUrl;
+        m.status = c.catalogEdit.status;
+        m.sortOrder = c.catalogEdit.sortOrder >= 0 ? c.catalogEdit.sortOrder : target->sortOrder;
+        Json::StreamWriterBuilder w;
+        w["indentation"] = "";
+        m.themeJson = Json::writeString(w, target->themeObj);
+        valid(m.themeJson.size() <= 32768);
+        auto saved = PointsDao::execute(saveCmd);
+        auto refreshedPacks = theme_packs::scanAll(saved.catalogSuites);
+        Json::Value out;
+        out["code"] = 100;
+        out["packDir"] = theme_packs::rootDir().generic_string();
+        out["packs"] = Json::Value(Json::arrayValue);
+        for (const auto& sp : refreshedPacks) out["packs"].append(theme_packs::toJson(sp));
+        auto& list = out["suites"];
+        list = Json::Value(Json::arrayValue);
+        Json::CharReaderBuilder rb;
+        for (const auto& s : saved.catalogSuites) {
+            Json::Value item;
+            item["id"] = s.suiteId;
+            item["name"] = s.name;
+            item["tagline"] = s.tagline;
+            item["badge"] = s.badgeLabel;
+            item["bundlePrice"] = s.bundlePrice;
+            item["wallpaperUrl"] = s.wallpaperUrl;
+            item["status"] = s.status;
+            item["sortOrder"] = s.sortOrder;
+            item["updatedMs"] = Json::Int64(s.updatedMs);
+            for (int n : s.piecePrices) item["piecePrices"].append(n);
+            for (const auto& nm : s.pieceNames) item["pieceNames"].append(nm);
+            Json::Value themeObj(Json::objectValue);
+            std::unique_ptr<Json::CharReader> reader(rb.newCharReader());
+            string err;
+            if (!s.themeJson.empty() &&
+                reader->parse(s.themeJson.data(), s.themeJson.data() + s.themeJson.size(), &themeObj, &err) &&
+                themeObj.isObject()) {
+                item["theme"] = themeObj;
+            } else {
+                item["theme"] = Json::Value(Json::objectValue);
+            }
+            list.append(item);
+        }
+        return out;
+    }
+    if (!admin.empty() && c.op == "packScan") {
+        Command listCmd;
+        listCmd.admin = admin;
+        listCmd.op = "catalogList";
+        const auto current = PointsDao::execute(listCmd);
+        const auto scanned = theme_packs::scanAll(current.catalogSuites);
+        Json::Value out;
+        out["code"] = 100;
+        out["packDir"] = theme_packs::rootDir().generic_string();
+        out["packs"] = Json::Value(Json::arrayValue);
+        for (const auto& sp : scanned) out["packs"].append(theme_packs::toJson(sp));
+        return out;
+    }
     auto result=PointsDao::execute(c);
     ChatWSServer::notifySystemNotices(result.noticeAccounts);
     Json::Value out;
@@ -110,16 +266,98 @@ Json::Value PointsService::handle(const Json::Value& q,const string& actor,const
         }
         return out;
     }
+    if(c.op=="catalogList" || c.op=="catalogSave" || c.op=="catalogToggle") {
+        auto& list = out["suites"];
+        list = Json::Value(Json::arrayValue);
+        Json::CharReaderBuilder rb;
+        for (const auto& s : result.catalogSuites) {
+            Json::Value item;
+            item["id"] = s.suiteId;
+            item["name"] = s.name;
+            item["tagline"] = s.tagline;
+            item["badge"] = s.badgeLabel;
+            item["bundlePrice"] = s.bundlePrice;
+            item["wallpaperUrl"] = s.wallpaperUrl;
+            item["status"] = s.status;
+            item["sortOrder"] = s.sortOrder;
+            item["updatedMs"] = Json::Int64(s.updatedMs);
+            for (int n : s.piecePrices) item["piecePrices"].append(n);
+            for (const auto& nm : s.pieceNames) item["pieceNames"].append(nm);
+            Json::Value themeObj(Json::objectValue);
+            std::unique_ptr<Json::CharReader> reader(rb.newCharReader());
+            string err;
+            if (!s.themeJson.empty() &&
+                reader->parse(s.themeJson.data(), s.themeJson.data() + s.themeJson.size(), &themeObj, &err) &&
+                themeObj.isObject()) {
+                item["theme"] = themeObj;
+            } else {
+                item["theme"] = Json::Value(Json::objectValue);
+            }
+            list.append(item);
+        }
+        return out;
+    }
     if(c.op=="shop" || c.op=="buyStyle" || c.op=="wearStyle") {
         out["catalog"]=catalogVersion;
         out["balance"]=Json::Int64(result.wallet.balance);
         out["revision"]=Json::Int64(result.outfit.revision);
         out["receipt"]=result.receipt;
-        for(int n:bundlePrices) out["bundles"].append(n);
         for(int n:piecePrices) out["prices"].append(n);
-        for(int n:result.unlocked) out["unlocked"].append(n);
-        for(int n:result.spent) out["spent"].append(n);
         for(int n:result.outfit.styles) out["styles"].append(n);
+
+        // Legacy 1..N contiguous arrays for backward compatibility with older clients.
+        int maxLegacyId = defaultSuiteCount;
+        for (const auto& s : result.catalogSuites) {
+            if (s.suiteId > maxLegacyId) maxLegacyId = s.suiteId;
+        }
+        for (int id = 1; id <= maxLegacyId; ++id) {
+            int bp = id <= defaultSuiteCount ? defaultBundlePrices[id - 1] : 688;
+            for (const auto& s : result.catalogSuites) {
+                if (s.suiteId == id) { bp = s.bundlePrice; break; }
+            }
+            out["bundles"].append(bp);
+            const auto uIt = result.unlocked.find(id);
+            const auto sIt = result.spent.find(id);
+            out["unlocked"].append(uIt == result.unlocked.end() ? 0 : uIt->second);
+            out["spent"].append(sIt == result.spent.end() ? 0 : sIt->second);
+        }
+
+        // Dynamic suites catalog for hot-updated clients (on-sale + already owned).
+        auto& suiteList = out["suites"];
+        suiteList = Json::Value(Json::arrayValue);
+        Json::CharReaderBuilder rb;
+        for (const auto& s : result.catalogSuites) {
+            const auto uIt = result.unlocked.find(s.suiteId);
+            const auto sIt = result.spent.find(s.suiteId);
+            const int mask = uIt == result.unlocked.end() ? 0 : uIt->second;
+            const int paid = sIt == result.spent.end() ? 0 : sIt->second;
+            if (s.status == 0 && mask == 0) continue;
+            Json::Value item;
+            item["id"] = s.suiteId;
+            item["name"] = s.name;
+            item["tagline"] = s.tagline;
+            item["badge"] = s.badgeLabel;
+            item["bundlePrice"] = s.bundlePrice;
+            item["wallpaperUrl"] = s.wallpaperUrl;
+            item["status"] = s.status;
+            item["sortOrder"] = s.sortOrder;
+            item["unlocked"] = mask;
+            item["spent"] = paid;
+            for (int n : s.piecePrices) item["piecePrices"].append(n);
+            for (const auto& nm : s.pieceNames) item["pieceNames"].append(nm);
+            Json::Value themeObj(Json::objectValue);
+            std::unique_ptr<Json::CharReader> reader(rb.newCharReader());
+            string err;
+            if (!s.themeJson.empty() &&
+                reader->parse(s.themeJson.data(), s.themeJson.data() + s.themeJson.size(), &themeObj, &err) &&
+                themeObj.isObject()) {
+                item["theme"] = themeObj;
+            } else {
+                item["theme"] = Json::Value(Json::objectValue);
+            }
+            suiteList.append(item);
+        }
+
         auto& rows=out["orders"];
         rows=Json::Value(Json::arrayValue);
         for(const auto& order:result.orders) {

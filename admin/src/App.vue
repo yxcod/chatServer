@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import Points from './Points.vue'
+import StarShopAdmin from './StarShopAdmin.vue'
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import {
   Bell,
@@ -8,6 +9,7 @@ import {
   MessagesSquare,
   LayoutDashboard,
   UsersRound,
+  ShoppingBag,
   ShieldBan,
   ScrollText,
   KeyRound,
@@ -52,6 +54,7 @@ const subtitles: Record<string, string> = {
   recovery: '仅显示有效申请 · 请先核实账号归属，再向用户提供安全码',
   reports: '核对举报内容和账号状态，处理结果将写入操作审计',
   users: '查询账号资料，管理登录会话与封禁状态',
+  shop: '可视化管理星贝商城主题套装与单件定价，保存后客户端刷新即生效',
   overview: '用户增长与在线情况 · 北京时间',
   penalty: '查看封禁、解封和强制下线记录',
   audit: '查看管理员登录、资料访问及操作记录',
@@ -61,6 +64,7 @@ const subtitles: Record<string, string> = {
 const nav = [
   { key: 'overview', title: '数据概览', icon: LayoutDashboard },
   { key: 'users', title: '用户管理', icon: UsersRound },
+  { key: 'shop', title: '商城管理', icon: ShoppingBag },
   { key: 'recovery', title: '安全码申请', icon: Bell },
   { key: 'reports', title: '举报管理', icon: Flag },
   { key: 'penalty', title: '处罚记录', icon: ShieldBan },
@@ -130,6 +134,7 @@ let seq = 0,
   toastTimer: number,
   lastAction = Date.now()
 const security = ref<SafetyState>()
+const shopRef = ref<InstanceType<typeof StarShopAdmin>>()
 function safetyChanged(data: SafetyState) {
   security.value = { phase: data.phase, generation: data.generation, cleanupError: data.cleanupError }
   if (data.phase && pending.value.pendingCount) pending.value = { pendingCount: 0 }
@@ -309,6 +314,8 @@ async function refresh(auto = false): Promise<void> {
         loading.value = false
         return refresh(auto)
       }
+    } else if (key === 'shop') {
+      shopRef.value?.load()
     } else if (key === 'overview' || key === 'monitor') {
       const data = await request<Stats>(key === 'monitor' ? 'pulse' : 'overview', { interactive })
       if (seq === token) {
@@ -536,8 +543,8 @@ onUnmounted(() => {
     <aside :inert="!!selected" :class="{ show: menu }">
       <div class="brand"><MessagesSquare />全信管理中心</div>
       <template v-for="(n, i) in nav" :key="n.key">
-        <small v-if="[0, 1, 5].includes(i)">{{
-          i === 0 ? '工作台' : i === 1 ? '账号管理' : '系统运维'
+        <small v-if="[0, 1, 6].includes(i)">{{
+          i === 0 ? '工作台' : i === 1 ? '运营与账号' : '系统运维'
         }}</small>
         <button :class="{ chosen: current === n.key }" @click="go(n.key)">
           <component :is="n.icon" />{{ n.title }}
@@ -593,6 +600,9 @@ onUnmounted(() => {
         </div>
         <template v-if="current === 'safety'">
           <Safety v-if="security" :state="security" @changed="safetyChanged" @failed="fail" @busy="safetyBusy" />
+        </template>
+        <template v-else-if="current === 'shop'">
+          <StarShopAdmin ref="shopRef" @failed="fail" />
         </template>
         <template v-else-if="current === 'overview'">
           <div class="charts">

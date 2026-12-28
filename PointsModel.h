@@ -1,6 +1,7 @@
 #pragma once
 #include <string>
 #include <array>
+#include <map>
 #include <vector>
 #include <cstdint>
 
@@ -26,8 +27,21 @@ struct PointEntryModel {
 };
 // Catalog indices are durable protocol IDs. Never reuse an index for a new item.
 inline constexpr int catalogVersion = 1;
-inline constexpr int bundlePrices[] = {588,688,628};
+inline constexpr int maxSuiteId = 250;
+inline constexpr int defaultSuiteCount = 7;
+inline constexpr int defaultBundlePrices[defaultSuiteCount] = {588,688,628,728,698,658,688};
 inline constexpr int piecePrices[] = {218,168,128,138,108};
+
+struct StarSuiteCatalogModel {
+    int suiteId = 0;
+    string name, tagline, badgeLabel, wallpaperUrl, themeJson;
+    int bundlePrice = 588;
+    std::array<int,5> piecePrices{218,168,128,138,108};
+    std::array<string,5> pieceNames{};
+    int status = 1; // 1 = on sale, 0 = off shelf (existing owners keep wearing)
+    int sortOrder = 100;
+    Number updatedMs = 0;
+};
 struct StarOrderModel {
     string entryId, owner;
     int suite=0, part=0, catalog=0, granted=0;
@@ -46,12 +60,14 @@ struct Command {
     int suite=0, part=0, catalog=0;
     string targetGroup;
     StarOutfitModel outfit;
+    StarSuiteCatalogModel catalogEdit;
     string op, actor, admin, owner, target, mode, gift, key, note, filter, before;
     int amount = 0, shares = 1;
 };
 struct Result {
     std::vector<StarOrderModel> orders;
-    std::array<int,3> unlocked{}, spent{};
+    std::vector<StarSuiteCatalogModel> catalogSuites;
+    std::map<int,int> unlocked, spent;
     StarOutfitModel outfit;
     std::vector<VisibleStyle> peers;
     string receipt;

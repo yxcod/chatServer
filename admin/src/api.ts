@@ -129,6 +129,8 @@ export const labels: Record<string, string> = {
   mediaReady: '媒体写入恢复',
   grant: '官网分发',
   deduct: '官网扣除',
+  shopSave: '编辑商城商品',
+  shopToggle: '商城商品上下架',
   safetyStart: '开启安全模式',
   safetyCleared: '服务器聊天记录清理完成',
   safetyStop: '关闭安全模式',

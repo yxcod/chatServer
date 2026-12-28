@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 1,
+  "packId": "summer_forest",
+  "version": 1,
+  "suiteId": 6,
+  "name": "夏森幽语",
+  "tagline": "盛夏绿林 · 丁达尔光束 · 萤火清溪",
+  "badge": "森系治愈",
+  "bundlePrice": 658,
+  "sortOrder": 60,
+  "piecePrices": [218, 168, 128, 138, 108],
+  "pieceNames": ["夏木青", "夏森幽语", "露叶青瓷", "绿叶萤环", "林叶萤火"],
+  "wallpaper": "wallpaper.webp",
+  "theme": {
+    "darkLocked": false,
+    "accentLight": "#15803D",
+    "accentDark": "#6EE7B7",
+    "accentEndLight": "#10B981",
+    "accentEndDark": "#34D399",
+    "highlight": "#BEF264",
+    "lightBg": "#ECFDF3",
+    "darkBg": "#081C12",
+    "deep": "#0E3522",
+    "motif": "summerForest",
+    "iconPack": 6,
+    "fx": {
+      "rays": {
+        "color1": "#FEF08A",
+        "color2": "#86EFAC",
+        "opacity": 0.24,
+        "count": 3,
+        "angle": "topRight"
+      },
+      "emitters": [
+        {
+          "kind": "fall",
+          "shape": "leaf",
+          "count": 12,
+          "colors": ["#22C55E", "#86EFAC", "#BEF264"],
+          "sizeMin": 6.0,
+          "sizeMax": 10.5,
+          "sway": 18.0,
+          "opacity": 0.56
+        },
+        {
+          "kind": "float",
+          "shape": "glow",
+          "count": 16,
+          "colors": ["#FEF08A", "#BEF264"],
+          "sizeMin": 2.4,
+          "sizeMax": 4.6,
+          "sway": 14.0,
+          "opacity": 0.78
+        }
+      ],
+      "tapBurst": {
+        "shape": "leaf",
+        "colors": ["#22C55E", "#86EFAC", "#FEF08A", "#10B981"],
+        "count": 12
+      },
+      "bubbleGradient": ["#F1FDF5", "#C8F7D6", "#8EEAB3"],
+      "bubbleGradientDark": ["#0B291B", "#113B26", "#165235"],
+      "charmShape": "leaf",
+      "frameAccent": "#BEF264",
+      "modalStyle": "forest"
+    }
+  }
+}

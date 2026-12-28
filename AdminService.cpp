@@ -16,6 +16,7 @@
 #include "AdminDao.h"
 #include "PointsDao.h"
 #include "PointsService.h"
+#include "ThemePackStore.h"
 #include "SystemNoticeService.h"
 #include "ChatManageController.h"
 #include "Logger.h"
@@ -462,7 +463,9 @@ void handle(const Value &q, const std::string &cookie, const Callback &cb)
         }
     }
     if (action == "points") {
-        if (safety.phase != 0 && field(q,"op") != "list") throw 423;
+        const auto op = field(q, "op");
+        if (safety.phase != 0 && op != "list" && op != "catalogList" &&
+            op != "packScan" && op != "packPreview") throw 423;
         return reply(cb,200,points::PointsService::handle(q,"",owner));
     }
     if (action == "reports")
@@ -748,6 +751,20 @@ void install()
         }
         reply(cb,200,data);
     }, {Post});
+    app().registerHandler("/api/star-shop/pack/file", [](const HttpRequestPtr &req, Callback &&cb) {
+        const auto packId = req->getParameter("pack");
+        const auto fileRel = req->getParameter("file");
+        std::filesystem::path filePath;
+        std::string mime;
+        if (!theme_packs::resolveFile(packId, fileRel, filePath, mime)) {
+            auto resp = HttpResponse::newHttpResponse();
+            resp->setStatusCode(k404NotFound);
+            return cb(resp);
+        }
+        auto resp = HttpResponse::newFileResponse(filePath.string(), "", CT_CUSTOM, mime, req);
+        resp->addHeader("Cache-Control", "public, max-age=31536000, immutable");
+        cb(resp);
+    }, {Get});
     app().registerHandler("/api/report/submit", [](const HttpRequestPtr &req, Callback &&cb) {
         Value data;
         try {
@@ -838,7 +855,7 @@ void install()
         [](const drogon::HttpRequestPtr &req, Callback &&cb) {
             if (req->localAddr().toPort() != 5556 || req->peerAddr().toIp() != "127.0.0.1" ||
                 req->getHeader("origin") != origin || req->getHeader("x-bigchat-admin") != "1" ||
-                req->body().size() > 4096)
+                req->body().size() > 16384)
                 return reply(cb, 403, Value());
             auto q = req->getJsonObject();
             if (!q || !q->isObject())

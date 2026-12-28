@@ -1,0 +1,78 @@
+{
+  "schemaVersion": 1,
+  "packId": "youthful_prism",
+  "version": 1,
+  "suiteId": 7,
+  "name": "初夏绮梦",
+  "tagline": "朝露蔷薇 · 丁香彩霞 · 蝶舞星纱",
+  "badge": "青春少女",
+  "bundlePrice": 688,
+  "sortOrder": 70,
+  "piecePrices": [218, 168, 128, 138, 108],
+  "pieceNames": ["绮梦霞", "初夏绮梦", "幻彩蝶语", "星纱花冠", "蝶舞星芒"],
+  "wallpaper": "wallpaper.webp",
+  "theme": {
+    "darkLocked": false,
+    "accentLight": "#D9468F",
+    "accentDark": "#F9A8D4",
+    "accentEndLight": "#9333EA",
+    "accentEndDark": "#D8B4FE",
+    "highlight": "#FDE68A",
+    "lightBg": "#FDF2F8",
+    "darkBg": "#1E1024",
+    "deep": "#4A1942",
+    "motif": "youthfulPrism",
+    "iconPack": 7,
+    "fx": {
+      "rays": {
+        "color1": "#FDE68A",
+        "color2": "#F9A8D4",
+        "opacity": 0.22,
+        "count": 2,
+        "angle": "topLeft"
+      },
+      "emitters": [
+        {
+          "kind": "flutter",
+          "shape": "butterfly",
+          "count": 7,
+          "colors": ["#F472B6", "#C084FC", "#FB7185"],
+          "sizeMin": 6.2,
+          "sizeMax": 9.8,
+          "sway": 22.0,
+          "opacity": 0.68
+        },
+        {
+          "kind": "rise",
+          "shape": "bubble",
+          "count": 11,
+          "colors": ["#F9A8D4", "#DDD6FE", "#FDE68A"],
+          "sizeMin": 3.2,
+          "sizeMax": 6.8,
+          "sway": 14.0,
+          "opacity": 0.52
+        },
+        {
+          "kind": "float",
+          "shape": "star",
+          "count": 10,
+          "colors": ["#FDE68A", "#FFFFFF"],
+          "sizeMin": 3.0,
+          "sizeMax": 5.2,
+          "sway": 8.0,
+          "opacity": 0.66
+        }
+      ],
+      "tapBurst": {
+        "shape": "butterfly",
+        "colors": ["#F472B6", "#C084FC", "#FDE68A", "#FB7185"],
+        "count": 12
+      },
+      "bubbleGradient": ["#FFF4FA", "#FCD6EB", "#E6C8FF"],
+      "bubbleGradientDark": ["#30142D", "#4A1B47", "#3B1A5C"],
+      "charmShape": "butterfly",
+      "frameAccent": "#FDE68A",
+      "modalStyle": "youthful"
+    }
+  }
+}
