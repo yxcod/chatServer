@@ -18,6 +18,7 @@
 #include "PointsService.h"
 #include "ThemePackStore.h"
 #include "SystemNoticeService.h"
+#include "PlanService.h"
 #include "ChatManageController.h"
 #include "Logger.h"
 #include <trantor/net/EventLoopThread.h>
@@ -722,6 +723,27 @@ void install()
     };
     settlement.getLoop()->queueInLoop(expirePoints);
     settlement.getLoop()->runEvery(15.0,expirePoints);
+    static trantor::EventLoopThread planLoop;
+    planLoop.run();
+    planLoop.getLoop()->runEvery(15.0, [] {
+        try { plans::PlanService::tick(); }
+        catch (...) { LOG_ERROR << "Plan reminders failed; check plan.sql and system_notice.sql"; }
+    });
+    app().registerHandler("/api/plan", [](const HttpRequestPtr &req, Callback &&cb) {
+        Value data;
+        try {
+            require(req->body().size() <= 1200000);
+            const auto body = req->getJsonObject();
+            require(body != nullptr);
+            data = plans::PlanService::handle(
+                *body, req->attributes()->get<std::string>("verified-actor"));
+        } catch (int status) { data["code"]=status; }
+        catch (...) {
+            LOG_ERROR << "Plan operation failed; verify plan.sql";
+            data["code"]=503;
+        }
+        reply(cb,200,data);
+    }, {Post});
     app().registerHandler("/api/system/notices", [](const HttpRequestPtr &req, Callback &&cb) {
         Value data;
         try {

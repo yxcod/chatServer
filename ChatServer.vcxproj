@@ -229,6 +229,9 @@
     <ClCompile Include="SystemNoticeService.cpp">
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
+    <ClCompile Include="PlanService.cpp">
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
     <ClCompile Include="LoginDao.cpp" />
     <ClCompile Include="LoginModel.cpp" />
     <ClCompile Include="MerchantReviewDao.cpp" />
@@ -348,6 +351,8 @@
     <ClInclude Include="AdminService.h" />
     <ClInclude Include="PointsService.h" />
     <ClInclude Include="SystemNoticeService.h" />
+    <ClInclude Include="PlanService.h" />
+    <ClInclude Include="PlanModel.h" />
     <ClInclude Include="LoginDao.h" />
     <ClInclude Include="LoginModel.h" />
     <ClInclude Include="MerchantReviewCommentModel.h" />

@@ -62,7 +62,7 @@ bool newRoot(const Path &p) {
 bool valid(const Path &p) {
     auto it = p.begin();
     if (it == p.end() || (*it != "imageData" && *it != "videoData" && *it != "audioData" &&
-                          *it != "fileData" && *it != "groupResourceData"))
+                          *it != "fileData" && *it != "planData" && *it != "groupResourceData"))
         return false;
     int count = 0;
     for (; it != p.end(); ++it) {

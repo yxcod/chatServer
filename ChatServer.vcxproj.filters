@@ -82,6 +82,12 @@
     <ClInclude Include="SystemNoticeService.h">
       <Filter>源文件</Filter>
     </ClInclude>
+    <ClInclude Include="PlanService.h">
+      <Filter>源文件</Filter>
+    </ClInclude>
+    <ClInclude Include="PlanModel.h">
+      <Filter>源文件</Filter>
+    </ClInclude>
     <ClInclude Include="LoginDao.h">
       <Filter>源文件\Mapper</Filter>
     </ClInclude>
@@ -288,6 +294,9 @@
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="SystemNoticeService.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="PlanService.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="LoginDao.cpp">
