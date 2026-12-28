@@ -488,14 +488,19 @@ void wear(Db& db,const Command& c,Result& out) {
     ++w.revision;
 }
 void peerStyles(Db& db,const Command& c,Result& out) {
-    // Return only publicly worn items in an existing chat, never inventory.
-    string query="SELECT DISTINCT l.userAccount,w.bubble,w.frame FROM star_outfit w "
-                 "JOIN login l ON l.id=w.owner_id AND l.isBan=0 ";
+    // Return only publicly worn outfit slots for chats and Space visits, never inventory.
+    string query="SELECT DISTINCT l.userAccount,w.palette,w.wallpaper,w.bubble,w.frame,w.tap "
+                 "FROM star_outfit w JOIN login l ON l.id=w.owner_id AND l.isBan=0 ";
     Args args;
     if(!c.target.empty()) {
-        query+="WHERE l.userAccount=? AND EXISTS (SELECT 1 FROM friendrelation WHERE status=1 "
-               "AND ((fromUserId=? AND toUserId=?) OR (fromUserId=? AND toUserId=?)))";
-        args={c.target,c.actor,c.target,c.target,c.actor};
+        query+="WHERE l.userAccount=? AND (l.userAccount=? "
+               "OR EXISTS (SELECT 1 FROM friendrelation WHERE status=1 "
+               "AND ((fromUserId=? AND toUserId=?) OR (fromUserId=? AND toUserId=?))) "
+               "OR EXISTS (SELECT 1 FROM groupMember m1 "
+               "JOIN groupMember m2 ON m2.groupId=m1.groupId AND m2.isQuit=0 "
+               "JOIN groupChat gc ON gc.groupId=m1.groupId AND gc.isActive=1 "
+               "WHERE m1.isQuit=0 AND m1.userId=? AND m2.userId=?))";
+        args={c.target,c.actor,c.actor,c.target,c.target,c.actor,c.actor,c.target};
     } else {
         query+="JOIN groupMember m ON m.userId=l.userAccount AND m.isQuit=0 "
                "JOIN groupChat g ON g.groupId=m.groupId AND g.isActive=1 "
@@ -503,7 +508,9 @@ void peerStyles(Db& db,const Command& c,Result& out) {
                "WHERE m.groupId=? AND me.userId=?";
         args={c.targetGroup,c.actor};
     }
-    read(db,query,args,[&](Row& r){out.peers.push_back({col(r,1),r.getInt(2),r.getInt(3)});});
+    read(db,query,args,[&](Row& r){
+        out.peers.push_back({col(r,1),r.getInt(2),r.getInt(3),r.getInt(4),r.getInt(5),r.getInt(6)});
+    });
 }
 void act(Db& db, const Command& c, Result& out) {
     auto& g=out.gift;

@@ -54,7 +54,7 @@ struct StarOutfitModel {
 };
 struct VisibleStyle {
     string account;
-    int bubble=0, frame=0;
+    int palette=0, wallpaper=0, bubble=0, frame=0, tap=0;
 };
 struct Command {
     int suite=0, part=0, catalog=0;

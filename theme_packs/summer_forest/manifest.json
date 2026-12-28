@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "packId": "summer_forest",
-  "version": 1,
+  "version": 2,
   "suiteId": 6,
   "name": "夏森幽语",
   "tagline": "盛夏绿林 · 丁达尔光束 · 萤火清溪",
@@ -23,6 +23,8 @@
     "deep": "#0E3522",
     "motif": "summerForest",
     "iconPack": 6,
+    "distancePrefix": "林间萤息",
+    "timeChannelTag": "夏木清风",
     "fx": {
       "rays": {
         "color1": "#FEF08A",

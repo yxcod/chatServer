@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "packId": "youthful_prism",
-  "version": 1,
+  "version": 3,
   "suiteId": 7,
   "name": "初夏绮梦",
-  "tagline": "朝露蔷薇 · 丁香彩霞 · 蝶舞星纱",
+  "tagline": "晴空少女 · 星冠蕾丝 · 蝶舞星纱",
   "badge": "青春少女",
   "bundlePrice": 688,
   "sortOrder": 70,
@@ -15,19 +15,21 @@
     "darkLocked": false,
     "accentLight": "#D9468F",
     "accentDark": "#F9A8D4",
-    "accentEndLight": "#9333EA",
-    "accentEndDark": "#D8B4FE",
+    "accentEndLight": "#7C3AED",
+    "accentEndDark": "#C4B5FD",
     "highlight": "#FDE68A",
-    "lightBg": "#FDF2F8",
-    "darkBg": "#1E1024",
-    "deep": "#4A1942",
+    "lightBg": "#F5F3FF",
+    "darkBg": "#1A1228",
+    "deep": "#3F1D52",
     "motif": "youthfulPrism",
     "iconPack": 7,
+    "distancePrefix": "绮梦蝶讯",
+    "timeChannelTag": "初夏花信",
     "fx": {
       "rays": {
         "color1": "#FDE68A",
-        "color2": "#F9A8D4",
-        "opacity": 0.22,
+        "color2": "#7DD3FC",
+        "opacity": 0.20,
         "count": 2,
         "angle": "topLeft"
       },
@@ -36,21 +38,31 @@
           "kind": "flutter",
           "shape": "butterfly",
           "count": 7,
-          "colors": ["#F472B6", "#C084FC", "#FB7185"],
+          "colors": ["#7DD3FC", "#C084FC", "#F472B6"],
           "sizeMin": 6.2,
           "sizeMax": 9.8,
           "sway": 22.0,
-          "opacity": 0.68
+          "opacity": 0.70
+        },
+        {
+          "kind": "rise",
+          "shape": "heart",
+          "count": 6,
+          "colors": ["#F472B6", "#C084FC", "#F9A8D4"],
+          "sizeMin": 3.8,
+          "sizeMax": 5.8,
+          "sway": 14.0,
+          "opacity": 0.50
         },
         {
           "kind": "rise",
           "shape": "bubble",
-          "count": 11,
-          "colors": ["#F9A8D4", "#DDD6FE", "#FDE68A"],
+          "count": 10,
+          "colors": ["#7DD3FC", "#DDD6FE", "#F9A8D4"],
           "sizeMin": 3.2,
           "sizeMax": 6.8,
           "sway": 14.0,
-          "opacity": 0.52
+          "opacity": 0.54
         },
         {
           "kind": "float",
@@ -60,16 +72,16 @@
           "sizeMin": 3.0,
           "sizeMax": 5.2,
           "sway": 8.0,
-          "opacity": 0.66
+          "opacity": 0.68
         }
       ],
       "tapBurst": {
         "shape": "butterfly",
-        "colors": ["#F472B6", "#C084FC", "#FDE68A", "#FB7185"],
+        "colors": ["#7DD3FC", "#C084FC", "#F472B6", "#FDE68A"],
         "count": 12
       },
-      "bubbleGradient": ["#FFF4FA", "#FCD6EB", "#E6C8FF"],
-      "bubbleGradientDark": ["#30142D", "#4A1B47", "#3B1A5C"],
+      "bubbleGradient": ["#FFF5FC", "#F2DCFF", "#D8EEFF"],
+      "bubbleGradientDark": ["#2A1638", "#431D54", "#1F2E4D"],
       "charmShape": "butterfly",
       "frameAccent": "#FDE68A",
       "modalStyle": "youthful"

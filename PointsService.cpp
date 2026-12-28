@@ -261,7 +261,19 @@ Json::Value PointsService::handle(const Json::Value& q,const string& actor,const
         rows=Json::Value(Json::arrayValue);
         for(const auto& peer:result.peers) {
             Json::Value row;
-            row["account"]=peer.account; row["bubble"]=peer.bubble; row["frame"]=peer.frame;
+            row["account"]=peer.account;
+            row["palette"]=peer.palette;
+            row["wallpaper"]=peer.wallpaper;
+            row["bubble"]=peer.bubble;
+            row["frame"]=peer.frame;
+            row["tap"]=peer.tap;
+            Json::Value styles(Json::arrayValue);
+            styles.append(peer.palette);
+            styles.append(peer.wallpaper);
+            styles.append(peer.bubble);
+            styles.append(peer.frame);
+            styles.append(peer.tap);
+            row["styles"]=styles;
             rows.append(row);
         }
         return out;
