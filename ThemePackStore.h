@@ -13,6 +13,8 @@
 #include <string>
 #include <vector>
 #ifdef _WIN32
+// Load Winsock 2 before Windows.h can introduce legacy Winsock declarations.
+#include <winsock2.h>
 #include <windows.h>
 #endif
 
@@ -35,8 +37,18 @@ inline std::filesystem::path executableDir() {
 }
 
 inline std::filesystem::path rootDir() {
-    if (const char* env = std::getenv("BIGCHAT_THEME_PACK_DIR"); env && *env) {
-        std::filesystem::path p(env);
+#ifdef _WIN32
+    // Preserve Unicode directory names and reject incomplete values.
+    std::vector<wchar_t> env(32768);
+    const DWORD length = GetEnvironmentVariableW(
+        L"BIGCHAT_THEME_PACK_DIR", env.data(), static_cast<DWORD>(env.size()));
+    const std::filesystem::path p = length > 0 && length < env.size()
+        ? env.data() : L"";
+#else
+    const char* env = std::getenv("BIGCHAT_THEME_PACK_DIR");
+    const std::filesystem::path p(env ? env : "");
+#endif
+    if (!p.empty()) {
         std::error_code ec;
         std::filesystem::create_directories(p, ec);
         return p;
