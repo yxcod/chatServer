@@ -187,6 +187,9 @@
     <ClInclude Include="MediaStorage.h">
       <Filter>源文件\Service</Filter>
     </ClInclude>
+    <ClInclude Include="LargeTransfer.h">
+      <Filter>源文件\Service</Filter>
+    </ClInclude>
     <ClInclude Include="FileService.h">
       <Filter>源文件\Service</Filter>
     </ClInclude>

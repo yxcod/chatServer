@@ -1,6 +1,7 @@
 #pragma once
 
 #include <drogon/HttpController.h>
+#include <filesystem>
 
 class GroupResourceController : public drogon::HttpController<GroupResourceController>
 {
@@ -14,6 +15,8 @@ public:
     ADD_METHOD_TO(GroupResourceController::remove, "/api/group/resource/delete", drogon::Post);
     METHOD_LIST_END
 
+    static Json::Value commitTransfer(std::uint64_t groupId, int type, const std::string& actor,
+        const std::string& name, const std::filesystem::path& path);
     void upload(const drogon::HttpRequestPtr& req,
                 std::function<void(const drogon::HttpResponsePtr&)>&& callback);
     void list(const drogon::HttpRequestPtr& req,

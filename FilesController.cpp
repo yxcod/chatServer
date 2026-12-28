@@ -1,5 +1,10 @@
 #include "FilesController.h"
 #include "FileService.h"
+#include "AccessPolicy.h"
+#include "GroupMemberDao.h"
+#include "GroupResourceController.h"
+#include "LargeTransfer.h"
+#include <atomic>
 #include "MediaStorage.h"
 #include "ImageThumbnail.h"
 #include <trantor/utils/ConcurrentTaskQueue.h>
@@ -501,15 +506,7 @@ namespace api {
 			return;
 		}
 
-		// 传入原始请求后 Drogon 会用 sendfile 和 Range 响应按需传输，
-		// 不会把整个视频加载到服务端内存。
-		auto response = HttpResponse::newFileResponse(
-			filePath, "", drogon::CT_CUSTOM, mime, req);
-		response->addHeader("Accept-Ranges", "bytes");
-		response->addHeader("Cache-Control", (req->attributes()->get<bool>("private-media") || req->getParameter("privacy") == "1")
-			? "no-store, max-age=0" : "private, max-age=31536000, immutable");
-		response->addHeader("X-Content-Type-Options", "nosniff");
-		callback(response);
+		callback(rangedMedia(req,filePath,mime));
 	}
 
 	void FilesController::upLoadVideo(const HttpRequestPtr& req,
@@ -662,13 +659,7 @@ namespace api {
 			callback(jsonResponse(404, "File not found", drogon::k404NotFound));
 			return;
 		}
-		auto response = HttpResponse::newFileResponse(filePath);
-		response->setContentTypeCode(drogon::CT_APPLICATION_OCTET_STREAM);
-		response->addHeader("Accept-Ranges", "bytes");
-		response->addHeader("Cache-Control", (req->attributes()->get<bool>("private-media") || req->getParameter("privacy") == "1")
-			? "no-store, max-age=0" : "private, max-age=31536000, immutable");
-		response->addHeader("X-Content-Type-Options", "nosniff");
-		callback(response);
+		callback(rangedMedia(req,filePath,"application/octet-stream"));
 	}
 
 	void FilesController::upLoadChatFile(const HttpRequestPtr& req,
@@ -715,4 +706,112 @@ namespace api {
 		response->setStatusCode(drogon::k200OK);
 		callback(response);
 	}
+}
+
+namespace api {
+HttpResponsePtr rangedMedia(const HttpRequestPtr& req, const std::filesystem::path& path,
+                            const std::string& mime) {
+    try {
+        const auto size=std::filesystem::file_size(path);
+        const bool sensitive=req->attributes()->get<bool>("private-media") || req->getParameter("privacy")=="1";
+        const auto digest=sensitive?std::string():media::verifiedDigest(path);
+        const auto tag=digest.empty()?thumbnail::version(path):"\"sha256-"+digest+"\"";
+        const auto range=transfer::selectRange(size,req->getHeader("Range"),req->getHeader("If-Range"),tag);
+        HttpResponsePtr response;
+        if (range.status==416) {
+            response=HttpResponse::newHttpResponse();
+            response->setStatusCode(k416RequestedRangeNotSatisfiable);
+            response->addHeader("Content-Range","bytes *" "/"+std::to_string(size));
+        } else {
+            response=HttpResponse::newFileResponse(path.string(),range.offset,range.length,false);
+            if (response->statusCode()>=k400BadRequest) return response;
+            response->setContentTypeString(mime);
+            if (range.status==206) {
+                response->setStatusCode(k206PartialContent);
+                response->addHeader("Content-Range","bytes "+std::to_string(range.offset)+"-"+
+                    std::to_string(range.offset+range.length-1)+"/"+std::to_string(size));
+            }
+        }
+        if (!sensitive) response->addHeader("ETag",tag);
+        if (!digest.empty()) response->addHeader("X-Content-SHA256",digest);
+        response->addHeader("Accept-Ranges","bytes");
+        response->addHeader("Cache-Control",sensitive?"no-store, max-age=0":"private, no-cache, no-transform");
+        response->addHeader("X-Content-Type-Options","nosniff");
+        return response;
+    } catch (...) {
+        return jsonResponse(503,"Media unavailable",k503ServiceUnavailable);
+    }
+}
+
+namespace {
+HttpResponsePtr transferError(int code) {
+    return jsonResponse(code,code==507?media::fullMessage:"Transfer rejected",static_cast<HttpStatusCode>(code));
+}
+HttpResponsePtr transferRequest(const HttpRequestPtr& req) {
+    const auto actor=req->attributes()->get<std::string>("verified-actor");
+    const auto kind=req->getParameter("kind"), name=req->getParameter("name");
+    const auto digest=req->getHeader("X-File-SHA256");
+    const auto op=req->getParameter("op");
+    const auto group=access_policy::groupNumber(req->getParameter("groupId"));
+    const int type=kind=="groupFile"?1:kind=="album"?2:0;
+    const bool video=kind=="video" || type==2;
+    if (actor.empty() || actor!=req->getParameter("userName") || !isSafePathSegment(actor) ||
+        req->getParameter("privacy")=="1") throw 403;
+    if (!transfer::digestValid(digest) || (!type && kind!="file" && kind!="video") ||
+        (type ? !access_policy::safeSegment(name) : !isSafePathSegment(name))) throw 400;
+    const auto dot=name.find_last_of('.');
+    const auto ext=dot==std::string::npos?std::string{}:lowercase(name.substr(dot));
+    if (video && ext!=".mp4" && ext!=".m4v" && ext!=".mov") throw 415;
+    if (type && (!group || !GroupMemberDao().isUserInGroup(group,actor))) throw 403;
+    transfer::Size total=0,offset=0;
+    if (!transfer::number(req->getParameter("size"),total) || !total ||
+        !transfer::number(req->getParameter("offset"),offset)) throw 400;
+    if (total>transfer::limit) throw 413;
+    if (offset>total || (op=="finish" && offset!=total)) throw 400;
+    using Action=media::Upload::Action;
+    auto action=Action::status;
+    if (op=="append") action=Action::append;
+    else if (op=="finish") action=Action::finish;
+    else if (op=="cancel") action=Action::cancel;
+    else if (op!="status") throw 400;
+    const auto body=req->body();
+    if (action!=Action::append && !body.empty()) throw 400;
+    if (action==Action::append && (body.empty() || body.size()>transfer::chunk)) throw 400;
+    std::filesystem::path dest;
+    if (type) {
+        const auto request=req->getParameter("request");
+        if (!transfer::digestValid(request)) throw 400;
+        const auto stored=transfer::hash(actor+":"+request+":"+kind+":"+name);
+        dest=std::filesystem::path("groupResourceData")/std::to_string(group)/(stored+(video?ext:".bin"));
+    } else dest=(video?kVideoRoot:kChatFileRoot)/actor/name;
+    const auto result=media::storage().transfer({dest,transfer::hash(actor),digest,total,offset,action,body,video});
+    if (result.code!=100) throw result.code;
+    Json::Value value;
+    value["code"]=100;
+    value["offset"]=Json::UInt64(result.offset);
+    value["complete"]=!result.file.empty();
+    if (action==Action::finish && !result.file.empty()) {
+        if (type) value["data"]=GroupResourceController::commitTransfer(group,type,actor,name,result.file);
+        value["sha256"]=digest;
+    }
+    return HttpResponse::newHttpJsonResponse(value);
+}
+}
+void FilesController::transferFile(const HttpRequestPtr& req,
+                                  std::function<void(const HttpResponsePtr&)>&& callback) {
+    // Bounded admission; hashing a multi-GB upload must not starve the IO loop or appends.
+    static trantor::ConcurrentTaskQueue chunks(4,"upload-io"), commits(2,"upload-verify");
+    static std::atomic<unsigned> queued{0};
+    if (req->body().size()>transfer::chunk) {callback(transferError(413));return;}
+    if (++queued>24) {--queued;callback(transferError(429));return;}
+    auto& worker=req->getParameter("op")=="finish"?commits:chunks;
+    worker.runTaskInQueue([req,cb=std::move(callback)] {
+        HttpResponsePtr response;
+        try { response=transferRequest(req); }
+        catch (int code) { response=transferError(code); }
+        catch (...) { response=transferError(503); }
+        --queued;
+        cb(response);
+    });
+}
 }

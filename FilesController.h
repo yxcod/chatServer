@@ -6,6 +6,8 @@
 using namespace drogon;
 
 namespace api {
+    HttpResponsePtr rangedMedia(const HttpRequestPtr& req, const std::filesystem::path& path,
+                                const std::string& mime);
 	void warmPreview(const std::filesystem::path& path, unsigned side) noexcept;
 
 	// Only call after checking access, file location and type.
@@ -15,6 +17,7 @@ namespace api {
 	class FilesController : public drogon::HttpController<FilesController> {
 	public:
 		METHOD_LIST_BEGIN
+        ADD_METHOD_TO(FilesController::transferFile, "/api/transfer", Post);
 		ADD_METHOD_TO(FilesController::downloadFile, "/api/bigFile/download", Get);
 		ADD_METHOD_TO(FilesController::upLoadFile, "/api/bigFile/upload", Post);
 		ADD_METHOD_TO(FilesController::loadImage, "/api/image/download", Get);
@@ -26,6 +29,8 @@ namespace api {
 		ADD_METHOD_TO(FilesController::loadChatFile, "/api/file/download", Get);
 		ADD_METHOD_TO(FilesController::upLoadChatFile, "/api/file/upload", Post);
 		METHOD_LIST_END
+        void transferFile(const HttpRequestPtr& req,
+            std::function<void(const HttpResponsePtr&)>&& callback);
 		//文件下载
 		void downloadFile(const HttpRequestPtr& req,
 				std::function<void(const HttpResponsePtr&)>&& callback);

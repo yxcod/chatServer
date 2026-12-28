@@ -313,6 +313,7 @@
     <ClInclude Include="Arena.h" />
     <ClInclude Include="GroupResourceModel.h" />
     <ClInclude Include="MediaStorage.h" />
+    <ClInclude Include="LargeTransfer.h" />
     <ClInclude Include="FileService.h" />
     <ClInclude Include="FriendController.h" />
     <ClInclude Include="FriendRelationDao.h" />

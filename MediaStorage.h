@@ -41,6 +41,22 @@ struct Result {
 
 // The same instance serves all controller threads. Tests supply fake volumes,
 // never mount drives or change the host's disk usage.
+struct Upload {
+    Path relative;
+    std::string accountKey, digest;
+    Bytes total, offset;
+    enum class Action { status, append, finish, cancel } action;
+    std::string_view data;
+    bool video;
+};
+struct Receipt {
+    int code;
+    Bytes offset = 0;
+    Path file{};
+};
+void discardDigest(const Path& file) noexcept;
+std::string verifiedDigest(const Path& file);
+
 class Storage {
   public:
     using Scan = std::function<std::vector<Disk>()>;
@@ -49,6 +65,8 @@ class Storage {
     Storage(Path base, Scan scan, Space space);
     ~Storage();
     Result save(const std::vector<Part> &parts, const Protect &protect = {});
+    Receipt transfer(const Upload& upload);
+    void expireTransfers();
     Path find(const Path &relative);
     Path start();
     bool canReceive(Bytes size);

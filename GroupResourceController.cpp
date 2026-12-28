@@ -8,6 +8,7 @@
 #include <cctype>
 #include <filesystem>
 #include <sstream>
+#include <fstream>
 
 #include <drogon/MultiPart.h>
 #include <json/json.h>
@@ -74,7 +75,8 @@ std::string mimeFor(const std::string& name, std::string_view data)
 {
     const auto image = photoMime(data);
     if (!image.empty()) return image;
-    const auto ext = lower(std::filesystem::path(name).extension().string());
+    const auto dot = name.find_last_of('.');
+    const auto ext = dot == std::string::npos ? std::string{} : lower(name.substr(dot));
     if ((ext == ".mp4" || ext == ".m4v") && data.size() >= 12 && data.substr(4,4) == "ftyp") return "video/mp4";
     if (ext == ".mov" && data.size() >= 12 && data.substr(4,4) == "ftyp") return "video/quicktime";
     if (ext == ".pdf") return "application/pdf";
@@ -250,9 +252,8 @@ void GroupResourceController::download(const drogon::HttpRequestPtr& req,
             api::serveImage(req, path, resource->getMimeType(), std::move(callback));
             return;
         }
-        auto response = drogon::HttpResponse::newFileResponse(path.string(), "", drogon::CT_CUSTOM, resource->getMimeType(), req);
-        response->addHeader("Accept-Ranges", "bytes");
-        response->addHeader("X-Content-Type-Options", "nosniff");
+        auto response = api::rangedMedia(req,path,resource->getMimeType());
+
         if (resource->getResourceType() == 1 && resource->getMimeType().rfind("video/", 0) != 0) response->addHeader("Content-Disposition", "attachment; filename=resource");
         callback(response);
     }
@@ -379,11 +380,46 @@ void GroupResourceController::remove(const drogon::HttpRequestPtr& req,
         if (!GroupResourceDao().markDeleted(resourceId, operatorId, Logger::GetInstance().getcurrentTime())) { callback(reply(409, "Already deleted", drogon::k409Conflict)); return; }
         std::error_code ignored;
         const auto source = media::storage().find(kResourceRoot / std::to_string(resource->getGroupId()) / resource->getStoredName());
-        std::filesystem::remove(source, ignored);
+        if (!source.empty() && std::filesystem::remove(source, ignored)) media::discardDigest(source);
         if (!source.empty() && resource->getMimeType().rfind("image/", 0) == 0) api::thumbnail::erase(source);
         if (!resource->getCoverStoredName().empty())
             std::filesystem::remove(media::storage().find(kResourceRoot / std::to_string(resource->getGroupId()) / resource->getCoverStoredName()), ignored);
         callback(reply(100, "success"));
     }
     catch (...) { callback(reply(500, "Delete failed", drogon::k500InternalServerError)); }
+}
+
+// The existing unique (groupId,storedName) index is the commit key.
+Json::Value GroupResourceController::commitTransfer(std::uint64_t groupId, int type,
+    const std::string& actor,const std::string& name,const std::filesystem::path& path)
+{
+    if (!safeOriginalName(name) || (type!=1 && type!=2)) throw 400;
+    if (!GroupMemberDao().isUserInGroup(groupId,actor)) throw 403;
+    const auto stored=path.filename().string();
+    auto existing=GroupResourceDao().byStoredName(groupId,stored);
+    if (existing) {
+        if (existing->getUploaderId()!=actor || existing->getOriginalName()!=name ||
+            existing->getResourceType()!=type) throw 409;
+        return toJson(*existing,actor,false);
+    }
+    char header[16]{};
+    std::ifstream stream(path,std::ios::binary);
+    stream.read(header,sizeof(header));
+    if (stream.bad() || stream.gcount()==0) throw 503;
+    auto mime=mimeFor(name,{header,static_cast<std::size_t>(stream.gcount())});
+    // Large image attachments must not enter the album's in-memory decode path.
+    if (type==1 && mime.rfind("image/",0)==0) mime="application/octet-stream";
+    if (type==2 && mime.rfind("video/",0)!=0) throw 415;
+    GroupResourceModel resource;
+    resource.setGroupId(groupId);
+    resource.setResourceType(static_cast<std::uint8_t>(type));
+    resource.setOriginalName(name);
+    resource.setStoredName(stored);
+    resource.setCoverStoredName("");
+    resource.setMimeType(mime);
+    resource.setFileSize(std::filesystem::file_size(path));
+    resource.setUploaderId(actor);
+    resource.setCreatedAt(Logger::GetInstance().getcurrentTime());
+    if (!GroupResourceDao().insert(resource)) throw 500;
+    return toJson(resource,actor,false);
 }

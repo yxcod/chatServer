@@ -82,6 +82,13 @@ int main() {
         req->route=path;
         assert(!anonymous(path) && !allowRequest(req,"") && allowRequest(req,"member"));
     }
+    req->route="/api/transfer";
+    req->query["userName"]="member";
+    assert(!anonymous(req->route) && !allowRequest(req,"") && allowRequest(req,"member"));
+    assert(!allowRequest(req,"other"));
+    req->query["privacy"]="1";
+    assert(!allowRequest(req,"member"));
+    req->query.clear();
     req->route="/api/system/notices";
     assert(!anonymous(req->route) && !allowRequest(req,"") && allowRequest(req,"member"));
     req->route="/api/report/submit";

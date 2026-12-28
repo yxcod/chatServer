@@ -638,6 +638,8 @@ bool allowRequest(const drogon::HttpRequestPtr& req, const std::string& actor)
 {
     const auto& path = req->path();
     if (actor.empty() || !access_policy::protectedRoute(path)) return false;
+    if (path == "/api/transfer")
+        return req->getParameter("userName") == actor && req->getParameter("privacy") != "1";
     if (const auto field = access_policy::actorField(path)) {
         const auto body = req->getJsonObject();
         if (!body || !body->isObject() || !(*body)[field].isString() ||
@@ -701,6 +703,10 @@ void install()
             });
         } catch (...) { LOG_ERROR << "Media volume check or audit failed; retry scheduled"; }
     };
+    storageWorker.getLoop()->runEvery(1800.0, [] {
+        try { media::storage().expireTransfers(); }
+        catch (...) { LOG_WARN << "Transfer staging cleanup deferred"; }
+    });
     storageWorker.getLoop()->queueInLoop(checkStorage);
     storageWorker.getLoop()->runEvery(15.0,checkStorage);
     app().registerHandler("/api/media/capacity", [](const HttpRequestPtr& req, Callback&& cb) {

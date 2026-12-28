@@ -28,6 +28,6 @@ int main(){
  assert(fs::exists("imageData/test/keep.jpg"));
 }
 CPP
-c++ -std=c++17 -I. -I/opt/homebrew/include -L/opt/homebrew/lib "$tmp/check.cpp" MediaStorage.cpp -ljsoncpp -o "$tmp/check"
+c++ -std=c++17 -I. -I/opt/homebrew/include -L/opt/homebrew/lib "$tmp/check.cpp" MediaStorage.cpp -I"${OPENSSL_PREFIX:-/opt/homebrew/opt/openssl@3}/include" -L"${OPENSSL_PREFIX:-/opt/homebrew/opt/openssl@3}/lib" -lcrypto -ljsoncpp -o "$tmp/check"
 cd "$tmp"
 ./check

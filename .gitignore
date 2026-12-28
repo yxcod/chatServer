@@ -23,6 +23,8 @@ imageData/
 ImageData/
 videoData/
 fileData/
+.qx-transfers/
+groupResourceData/
 logs/
 
 # Local configuration and secrets

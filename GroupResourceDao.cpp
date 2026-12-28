@@ -79,6 +79,20 @@ std::optional<GroupResourceModel> GroupResourceDao::get(std::uint64_t resourceId
     return readResource(*result);
 }
 
+std::optional<GroupResourceModel> GroupResourceDao::byStoredName(std::uint64_t groupId, const std::string& name) const
+{
+    auto connection = DatabaseConnectionPool::instance().acquire();
+    std::unique_ptr<sql::PreparedStatement> statement(connection->prepareStatement(
+        "SELECT resourceId, groupId, resourceType, originalName, storedName, coverStoredName, mimeType, "
+        "fileSize, uploaderId, createdAt FROM groupResource "
+        "WHERE groupId = ? AND storedName = ? AND isDeleted = 0 LIMIT 1"));
+    statement->setUInt64(1, groupId);
+    statement->setString(2, name);
+    std::unique_ptr<sql::ResultSet> result(statement->executeQuery());
+    if (!result->next()) return std::nullopt;
+    return readResource(*result);
+}
+
 bool GroupResourceDao::updateCover(
     std::uint64_t resourceId,
     const std::string& coverStoredName) const

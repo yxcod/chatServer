@@ -127,6 +127,6 @@ int main() {
     std::cout<<"media storage: OK\n";
 }
 CPP
-${CXX:-c++} -std=c++17 -pthread -I. -I/opt/homebrew/include -L/opt/homebrew/lib MediaStorage.cpp "$tmp/test.cpp" -ljsoncpp -o "$tmp/test"
+${CXX:-c++} -std=c++17 -pthread -I. -I/opt/homebrew/include -L/opt/homebrew/lib MediaStorage.cpp "$tmp/test.cpp" -I"${OPENSSL_PREFIX:-/opt/homebrew/opt/openssl@3}/include" -L"${OPENSSL_PREFIX:-/opt/homebrew/opt/openssl@3}/lib" -lcrypto -ljsoncpp -o "$tmp/test"
 cd "$tmp"
 ./test

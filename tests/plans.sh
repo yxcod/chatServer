@@ -175,6 +175,6 @@ CREATE TABLE qx_plan_share(plan_id INTEGER,token TEXT,audience TEXT,target TEXT,
     std::cout<<"plans: OK\n";
 }
 CPP
-${CXX:-c++} -std=c++17 -I/opt/homebrew/include -L/opt/homebrew/lib "$tmp/plan.cpp" MediaStorage.cpp -ljsoncpp -lsqlite3 -o "$tmp/check"
+${CXX:-c++} -std=c++17 -I/opt/homebrew/include -L/opt/homebrew/lib "$tmp/plan.cpp" MediaStorage.cpp -I"${OPENSSL_PREFIX:-/opt/homebrew/opt/openssl@3}/include" -L"${OPENSSL_PREFIX:-/opt/homebrew/opt/openssl@3}/lib" -lcrypto -ljsoncpp -lsqlite3 -o "$tmp/check"
 cd "$tmp"
 ./check
