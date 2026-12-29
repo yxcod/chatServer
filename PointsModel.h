@@ -35,7 +35,7 @@ inline constexpr int effectEpicBundlePrice = 498;
 inline constexpr int effectFunnyBundlePrice = 288;
 
 struct StarEffectCatalogModel {
-    string effectId, title, subtitle, badgeLabel, category;
+    string effectId, title, subtitle, badgeLabel, category, configJson;
     int price = 98;
     int status = 1; // 1 = on sale, 0 = off shelf (existing owners keep sending)
     int sortOrder = 100;

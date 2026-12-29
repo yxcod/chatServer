@@ -71,6 +71,38 @@ type EffectRow = {
   status: number
   sortOrder: number
   updatedMs: number
+  config?: {
+    emoji?: string
+    pack?: {
+      id?: string
+      version?: number
+      hash?: string
+    }
+  }
+}
+
+type ScannedEffectPack = {
+  packId: string
+  effectId: string
+  version: number
+  title: string
+  tokenName: string
+  subtitle: string
+  badge: string
+  category: 'epic' | 'funny'
+  scene: string
+  emoji: string
+  price: number
+  sortOrder: number
+  thumbRel: string
+  heroRel: string
+  animRel: string
+  packHash: string
+  syncState: 'new' | 'updateAvailable' | 'synced'
+  error: string
+  totalBytes: number
+  fileCount: number
+  particleCount: number
 }
 
 const effectEmojis: Record<string, string> = {
@@ -93,8 +125,12 @@ const effects = ref<EffectRow[]>([])
 const packs = ref<ScannedPack[]>([])
 const packDir = ref('')
 const previews = ref<Record<string, string>>({})
+const effectPacks = ref<ScannedEffectPack[]>([])
+const effectPackDir = ref('')
+const effectPreviews = ref<Record<string, string>>({})
 const loading = ref(false)
 const scanning = ref(false)
+const scanningEffects = ref(false)
 const saving = ref(false)
 const error = ref('')
 const notice = ref('')
@@ -236,6 +272,68 @@ async function publishPack(pack: ScannedPack) {
   }
 }
 
+async function loadEffectPreview(packId: string) {
+  if (effectPreviews.value[packId]) return
+  try {
+    const res = await request<{ dataUrl?: string }>('points', { op: 'effectPackPreview', packId })
+    if (res.dataUrl) effectPreviews.value = { ...effectPreviews.value, [packId]: res.dataUrl }
+  } catch {
+    // Optional preview
+  }
+}
+
+async function scanEffectPacks(showMsg = false) {
+  if (scanningEffects.value) return
+  scanningEffects.value = true
+  error.value = ''
+  try {
+    const res = await request<{ packDir?: string; packs?: ScannedEffectPack[] }>('points', {
+      op: 'effectPackScan',
+    })
+    effectPackDir.value = res.packDir || ''
+    effectPacks.value = res.packs || []
+    for (const p of effectPacks.value) {
+      if (!p.error && p.thumbRel) void loadEffectPreview(p.packId)
+    }
+    if (showMsg) {
+      notice.value = effectPacks.value.length
+        ? `已扫描特效包目录，共识别 ${effectPacks.value.length} 个特效表情资源包`
+        : '目录扫描完成，暂未发现新特效包（将特效包文件夹复制到上方目录即可识别）'
+    }
+  } catch (e) {
+    handleErr(e)
+  } finally {
+    scanningEffects.value = false
+  }
+}
+
+async function publishEffectPack(pack: ScannedEffectPack) {
+  if (saving.value || pack.error) return
+  saving.value = true
+  error.value = ''
+  try {
+    const res = await request<{
+      effects?: EffectRow[]
+      packs?: ScannedEffectPack[]
+      packDir?: string
+    }>('points', {
+      op: 'effectPackPublish',
+      packId: pack.packId,
+      price: pack.price,
+      status: 1,
+      sortOrder: pack.sortOrder,
+    })
+    if (res.effects) effects.value = res.effects
+    if (res.packs) effectPacks.value = res.packs
+    if (res.packDir) effectPackDir.value = res.packDir
+    notice.value = `特效表情「${pack.title}」（v${pack.version}）已上架！客户端刷新商城或收到该表情时将静默热安装，无需更新 App 或执行 SQL。`
+  } catch (e) {
+    handleErr(e)
+  } finally {
+    saving.value = false
+  }
+}
+
 async function load() {
   if (loading.value) return
   loading.value = true
@@ -247,6 +345,7 @@ async function load() {
     suites.value = res.suites || []
     if (res.effects) effects.value = res.effects
     void scanPacks(false)
+    void scanEffectPacks(false)
   } catch (e) {
     handleErr(e)
   } finally {
@@ -438,11 +537,14 @@ onMounted(load)
         在此新增或编辑的套装将直接写入数据库，<strong>无需重编后端或执行 SQL</strong>，用户刷新星贝商城即可免发版热加载并购买。
       </div>
       <div class="shop-tip" v-else>
-        管理星贝商城「特效表情」频道的全部 <strong>9 款全屏特效表情</strong>（史诗浪漫 5 枚礼盒 498 星贝 / 恶搞整蛊 4 枚礼盒 288 星贝），支持一键上下架与实时改价，已购用户不受下架影响。
+        管理星贝商城「特效表情」频道的全部全屏特效表情（支持内置 9 款与 <strong>effect_packs/ 免发版热更新包</strong>），复制新特效包到服务器目录即可一键上架，无需更新客户端或执行 SQL。
       </div>
       <div class="actions">
         <button v-if="activeTab === 'suites'" @click="scanPacks(true)" :disabled="scanning">
           {{ scanning ? '扫描中…' : '扫描主题包目录' }}
+        </button>
+        <button v-else @click="scanEffectPacks(true)" :disabled="scanningEffects">
+          {{ scanningEffects ? '扫描中…' : '扫描特效包目录' }}
         </button>
         <button @click="load" :disabled="loading">刷新商品</button>
         <button v-if="activeTab === 'suites'" class="primary" @click="openCreate" :disabled="saving">+ 手动新建套装</button>
@@ -453,13 +555,92 @@ onMounted(load)
     <p v-if="notice" role="status" class="ok-msg">{{ notice }}</p>
 
     <template v-if="activeTab === 'effects'">
+      <!-- 服务器特效表情资源包扫描区 -->
+      <section class="pack-zone">
+        <div class="pack-head">
+          <div>
+            <strong>服务器特效表情资源包目录（客户端静默热安装）</strong>
+            <div class="pack-dir">
+              扫描路径：<code>{{ effectPackDir || 'effect_packs/' }}</code>
+              <span> · 将新特效包文件夹复制到该目录后点击「扫描特效包目录」，即可一键上架，用户端无需更新 App、无需执行 SQL。</span>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="!effectPacks.length && !scanningEffects" class="pack-empty">
+          目录中暂未检测到新特效包文件夹（每个特效包需包含 <code>manifest.json</code> 与图标/动画素材，支持动态 WebP、精绘贴图与参数化特效）。
+        </div>
+
+        <div v-else class="pack-grid">
+          <article v-for="p in effectPacks" :key="p.packId" class="pack-card" :class="{ invalid: !!p.error }">
+            <div class="pack-thumb" style="background: linear-gradient(135deg, #f59e0b, #10b981)">
+              <img v-if="effectPreviews[p.packId]" :src="effectPreviews[p.packId]" :alt="p.title" />
+              <span v-else style="font-size: 28px">{{ p.emoji || '✨' }}</span>
+            </div>
+            <div class="pack-body">
+              <div class="pack-title">
+                <strong>{{ p.title || p.packId }}</strong>
+                <span class="ver">v{{ p.version }}</span>
+                <span
+                  class="pill"
+                  :class="
+                    p.error
+                      ? 'err'
+                      : p.syncState === 'new'
+                        ? 'on'
+                        : p.syncState === 'updateAvailable'
+                          ? 'warn'
+                          : 'off'
+                  "
+                >
+                  {{
+                    p.error
+                      ? '格式异常'
+                      : p.syncState === 'new'
+                        ? '新特效包'
+                        : p.syncState === 'updateAvailable'
+                          ? '有资源更新'
+                          : '已同步上架'
+                  }}
+                </span>
+              </div>
+              <div v-if="p.error" class="pack-err">{{ p.error }}</div>
+              <template v-else>
+                <div class="pack-sub">{{ p.subtitle || '暂无标语' }}</div>
+                <div class="pack-stats">
+                  <span>目录：<code>{{ p.packId }}</code></span>
+                  <span>定价 <b>{{ p.price }}</b> 星贝</span>
+                  <span>{{ p.category === 'funny' ? '恶搞整蛊' : '史诗浪漫' }}</span>
+                  <span>共 {{ p.fileCount }} 个文件 · {{ formatSize(p.totalBytes) }}</span>
+                </div>
+                <div class="pack-actions">
+                  <button
+                    :class="p.syncState === 'synced' ? '' : 'primary'"
+                    :disabled="saving"
+                    @click="publishEffectPack(p)"
+                  >
+                    {{
+                      p.syncState === 'new'
+                        ? '一键导入并上架'
+                        : p.syncState === 'updateAvailable'
+                          ? '一键热更新推送'
+                          : '重新同步特效包'
+                    }}
+                  </button>
+                </div>
+              </template>
+            </div>
+          </article>
+        </div>
+      </section>
+
       <div v-if="!effects.length && !loading" class="empty">
         暂无特效表情记录，请先更新并重启后端服务（启动后会自动建表并初始化 9 款特效表情）
       </div>
       <div v-else class="grid">
         <section v-for="ef in effects" :key="ef.id" class="card" :class="{ offline: ef.status === 0 }">
           <div class="card-head">
-            <span class="fx-ico">{{ effectEmojis[ef.id] || '✨' }}</span>
+            <span class="fx-ico">{{ ef.config?.emoji || effectEmojis[ef.id] || '✨' }}</span>
             <div class="title-col">
               <strong>{{ ef.title }}</strong>
               <small>{{ ef.subtitle || '暂无标语' }}</small>
@@ -478,6 +659,9 @@ onMounted(load)
 
           <div class="wall">
             标识：<code>{{ ef.id }}</code>
+            <span v-if="ef.config?.pack?.id" class="pack-tag">
+              热更包 {{ ef.config.pack.id }} v{{ ef.config.pack.version || 1 }}
+            </span>
             <small v-if="ef.updatedMs"> · 更新于 {{ date(ef.updatedMs) }}</small>
           </div>
 

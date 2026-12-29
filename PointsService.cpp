@@ -1,6 +1,7 @@
 #include "PointsService.h"
 #include "PointsDao.h"
 #include "ThemePackStore.h"
+#include "EffectPackStore.h"
 #include "AccessPolicy.h"
 #include "ChatManageController.h"
 #include <algorithm>
@@ -34,7 +35,21 @@ Command parse(const Json::Value& q, const string& actor, const string& admin) {
         valid(!actor.empty() && admin.empty() && field(q,"account")==actor);
     }
     if (!admin.empty()) {
-        if (c.op=="catalogList" || c.op=="packScan" || c.op=="effectCatalogList") return c;
+        if (c.op=="catalogList" || c.op=="packScan" ||
+            c.op=="effectCatalogList" || c.op=="effectPackScan") return c;
+        if (c.op=="effectPackPreview") {
+            c.key = field(q, "packId");
+            valid(effect_packs::validPackId(c.key));
+            return c;
+        }
+        if (c.op=="effectPackPublish") {
+            c.key = field(q, "packId");
+            valid(effect_packs::validPackId(c.key));
+            c.effectEdit.price = q.isMember("price") ? positive(q["price"], 1000000) : 0;
+            c.effectEdit.status = q.isMember("status") ? indexOf(q["status"], 1) : 1;
+            c.effectEdit.sortOrder = q.isMember("sortOrder") ? indexOf(q["sortOrder"], 100000) : -1;
+            return c;
+        }
         if (c.op=="effectCatalogToggle") {
             c.effectEdit.effectId = field(q, "effectId");
             valid(!c.effectEdit.effectId.empty() && c.effectEdit.effectId.size() <= 32 &&
@@ -121,7 +136,7 @@ Command parse(const Json::Value& q, const string& actor, const string& admin) {
         c.owner=field(q,"id");
         valid(access_policy::positiveId(c.owner) &&
               (c.op=="list" || c.op=="grant" || c.op=="deduct"));
-    } else if (!actor.empty() && c.op=="shop") {
+    } else if (!actor.empty() && (c.op=="shop" || c.op=="effectLookup")) {
         return c;
     } else if (!actor.empty() && c.op=="peerStyles") {
         c.target=field(q,"target");
@@ -189,6 +204,98 @@ Command parse(const Json::Value& q, const string& actor, const string& admin) {
 }
 Json::Value PointsService::handle(const Json::Value& q,const string& actor,const string& admin) {
     auto c=parse(q,actor,admin);
+    if (!admin.empty() && c.op == "effectPackPreview") {
+        effect_packs::ScannedEffectPack sp;
+        if (!effect_packs::loadOnePack(c.key, sp) || sp.thumbRel.empty()) throw 404;
+        std::filesystem::path filePath;
+        std::string mime;
+        if (!effect_packs::resolveFile(sp.packId, sp.thumbRel, filePath, mime)) throw 404;
+        std::string bytes;
+        if (!theme_packs::readBinaryFile(filePath, 4ULL * 1024 * 1024, bytes)) throw 404;
+        Json::Value out;
+        out["code"] = 100;
+        out["packId"] = sp.packId;
+        out["dataUrl"] = "data:" + mime + ";base64," + theme_packs::base64Encode(bytes);
+        return out;
+    }
+    if (!admin.empty() && c.op == "effectPackScan") {
+        Command listCmd;
+        listCmd.admin = admin;
+        listCmd.op = "effectCatalogList";
+        const auto current = PointsDao::execute(listCmd);
+        const auto scanned = effect_packs::scanAll(current.catalogEffects);
+        Json::Value out;
+        out["code"] = 100;
+        out["packDir"] = effect_packs::rootDir().generic_string();
+        out["packs"] = Json::Value(Json::arrayValue);
+        for (const auto& sp : scanned) out["packs"].append(effect_packs::toJson(sp));
+        return out;
+    }
+    if (!admin.empty() && c.op == "effectPackPublish") {
+        Command listCmd;
+        listCmd.admin = admin;
+        listCmd.op = "effectCatalogList";
+        const auto current = PointsDao::execute(listCmd);
+        const auto scanned = effect_packs::scanAll(current.catalogEffects);
+        const effect_packs::ScannedEffectPack* target = nullptr;
+        for (const auto& sp : scanned) {
+            if (sp.packId == c.key && sp.error.empty()) {
+                target = &sp;
+                break;
+            }
+        }
+        if (!target) throw 404;
+        Command saveCmd;
+        saveCmd.admin = admin;
+        saveCmd.op = "effectCatalogSave";
+        auto& m = saveCmd.effectEdit;
+        m.effectId = target->effectId;
+        m.title = target->title;
+        m.subtitle = target->subtitle;
+        m.badgeLabel = target->badge;
+        m.category = target->category;
+        m.price = c.effectEdit.price > 0 ? c.effectEdit.price : target->price;
+        m.status = c.effectEdit.status;
+        m.sortOrder = c.effectEdit.sortOrder >= 0 ? c.effectEdit.sortOrder : target->sortOrder;
+        Json::StreamWriterBuilder w;
+        w["indentation"] = "";
+        m.configJson = Json::writeString(w, target->configObj);
+        valid(m.configJson.size() <= 65536);
+        auto saved = PointsDao::execute(saveCmd);
+        auto refreshed = effect_packs::scanAll(saved.catalogEffects);
+        Json::Value out;
+        out["code"] = 100;
+        out["packDir"] = effect_packs::rootDir().generic_string();
+        out["packs"] = Json::Value(Json::arrayValue);
+        for (const auto& sp : refreshed) out["packs"].append(effect_packs::toJson(sp));
+        auto& fxList = out["effects"];
+        fxList = Json::Value(Json::arrayValue);
+        Json::CharReaderBuilder rb;
+        for (const auto& ef : saved.catalogEffects) {
+            Json::Value item;
+            item["id"] = ef.effectId;
+            item["title"] = ef.title;
+            item["subtitle"] = ef.subtitle;
+            item["badge"] = ef.badgeLabel;
+            item["category"] = ef.category;
+            item["price"] = ef.price;
+            item["status"] = ef.status;
+            item["sortOrder"] = ef.sortOrder;
+            item["updatedMs"] = Json::Int64(ef.updatedMs);
+            Json::Value cfgObj(Json::objectValue);
+            std::unique_ptr<Json::CharReader> reader(rb.newCharReader());
+            string err;
+            if (!ef.configJson.empty() &&
+                reader->parse(ef.configJson.data(), ef.configJson.data() + ef.configJson.size(), &cfgObj, &err) &&
+                cfgObj.isObject()) {
+                item["config"] = cfgObj;
+            } else {
+                item["config"] = Json::Value(Json::objectValue);
+            }
+            fxList.append(item);
+        }
+        return out;
+    }
     if (!admin.empty() && c.op == "packPreview") {
         theme_packs::ScannedPack sp;
         if (!theme_packs::loadOnePack(c.key, sp) || sp.wallpaperRel.empty()) throw 404;
@@ -316,6 +423,7 @@ Json::Value PointsService::handle(const Json::Value& q,const string& actor,const
     auto appendEffectsAdmin = [](Json::Value& target, const std::vector<StarEffectCatalogModel>& effects) {
         auto& fxList = target["effects"];
         fxList = Json::Value(Json::arrayValue);
+        Json::CharReaderBuilder rb;
         for (const auto& ef : effects) {
             Json::Value item;
             item["id"] = ef.effectId;
@@ -327,10 +435,21 @@ Json::Value PointsService::handle(const Json::Value& q,const string& actor,const
             item["status"] = ef.status;
             item["sortOrder"] = ef.sortOrder;
             item["updatedMs"] = Json::Int64(ef.updatedMs);
+            Json::Value cfgObj(Json::objectValue);
+            std::unique_ptr<Json::CharReader> reader(rb.newCharReader());
+            string err;
+            if (!ef.configJson.empty() &&
+                reader->parse(ef.configJson.data(), ef.configJson.data() + ef.configJson.size(), &cfgObj, &err) &&
+                cfgObj.isObject()) {
+                item["config"] = cfgObj;
+            } else {
+                item["config"] = Json::Value(Json::objectValue);
+            }
             fxList.append(item);
         }
     };
-    if(c.op=="effectCatalogList" || c.op=="effectCatalogSave" || c.op=="effectCatalogToggle") {
+    if(c.op=="effectLookup" || c.op=="effectCatalogList" ||
+       c.op=="effectCatalogSave" || c.op=="effectCatalogToggle") {
         appendEffectsAdmin(out, result.catalogEffects);
         return out;
     }
@@ -458,6 +577,16 @@ Json::Value PointsService::handle(const Json::Value& q,const string& actor,const
             item["status"] = ef.status;
             item["sortOrder"] = ef.sortOrder;
             item["owned"] = owned;
+            Json::Value cfgObj(Json::objectValue);
+            std::unique_ptr<Json::CharReader> reader(rb.newCharReader());
+            string err;
+            if (!ef.configJson.empty() &&
+                reader->parse(ef.configJson.data(), ef.configJson.data() + ef.configJson.size(), &cfgObj, &err) &&
+                cfgObj.isObject()) {
+                item["config"] = cfgObj;
+            } else {
+                item["config"] = Json::Value(Json::objectValue);
+            }
             fxList.append(item);
         }
 

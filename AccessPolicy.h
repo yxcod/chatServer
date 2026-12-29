@@ -81,6 +81,7 @@ inline bool protectedRoute(View path) {
         "/api/push/unregister",
         "/api/report/submit", "/api/points", "/api/system/notices", "/api/plan", "/api/transfer", "/api/drive", "/api/drive/download",
         "/api/star-shop/pack/file",
+        "/api/star-shop/effect-pack/file",
         "/api/space/detail",
         "/api/space/message/add",
         "/api/space/message/delete",

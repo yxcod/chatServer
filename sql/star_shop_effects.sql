@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS star_effect_catalog (
   status TINYINT UNSIGNED NOT NULL DEFAULT 1,
   sort_order INT NOT NULL DEFAULT 100,
   updated_ms BIGINT NOT NULL DEFAULT 0,
+  config_json MEDIUMTEXT NULL,
   CONSTRAINT chk_star_effect_price CHECK (price BETWEEN 1 AND 1000000),
   CONSTRAINT chk_star_effect_status CHECK (status IN (0, 1))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

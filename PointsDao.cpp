@@ -453,9 +453,17 @@ void ensureEffectTables(Db& db) {
             "status TINYINT UNSIGNED NOT NULL DEFAULT 1,"
             "sort_order INT NOT NULL DEFAULT 100,"
             "updated_ms BIGINT NOT NULL DEFAULT 0,"
+            "config_json MEDIUMTEXT NULL,"
             "CONSTRAINT chk_star_effect_price CHECK (price BETWEEN 1 AND 1000000),"
             "CONSTRAINT chk_star_effect_status CHECK (status IN (0, 1))"
             ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4", {});
+        const auto hasCfgCol = one(db,
+            "SELECT COUNT(*) FROM information_schema.COLUMNS "
+            "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='star_effect_catalog' "
+            "AND COLUMN_NAME='config_json'", {});
+        if (hasCfgCol == "0") {
+            write(db, "ALTER TABLE star_effect_catalog ADD COLUMN config_json MEDIUMTEXT NULL", {});
+        }
         write(db,
             "CREATE TABLE IF NOT EXISTS star_effect_order ("
             "entry_id BIGINT UNSIGNED PRIMARY KEY,"
@@ -483,7 +491,8 @@ std::vector<StarEffectCatalogModel> loadEffectCatalog(Db& db) {
     std::vector<StarEffectCatalogModel> rows;
     try {
         read(db,
-            "SELECT effect_id,title,subtitle,badge_label,category,price,status,sort_order,updated_ms "
+            "SELECT effect_id,title,subtitle,badge_label,category,price,status,sort_order,updated_ms,"
+            "COALESCE(config_json,'') "
             "FROM star_effect_catalog ORDER BY sort_order ASC, effect_id ASC",
             {}, [&](Row& r) {
             StarEffectCatalogModel m;
@@ -496,6 +505,7 @@ std::vector<StarEffectCatalogModel> loadEffectCatalog(Db& db) {
             m.status = r.getInt(7);
             m.sortOrder = r.getInt(8);
             m.updatedMs = r.getInt64(9);
+            m.configJson = col(r, 10);
             if (!m.effectId.empty() && m.price > 0) rows.push_back(std::move(m));
         });
     } catch (...) {
@@ -526,16 +536,29 @@ void saveEffectCatalog(Db& db, const Command& c, Result& out) {
         out.catalogEffects = loadEffectCatalog(db);
         return;
     }
-    write(db,
-        "INSERT INTO star_effect_catalog "
-        "(effect_id,title,subtitle,badge_label,category,price,status,sort_order,updated_ms) "
-        "VALUES(?,?,?,?,?,?,?,?,?) "
-        "ON DUPLICATE KEY UPDATE "
-        "title=VALUES(title),subtitle=VALUES(subtitle),badge_label=VALUES(badge_label),"
-        "category=VALUES(category),price=VALUES(price),status=VALUES(status),"
-        "sort_order=VALUES(sort_order),updated_ms=VALUES(updated_ms)",
-        {m.effectId, m.title, m.subtitle, m.badgeLabel, m.category,
-         to_string(m.price), to_string(m.status), to_string(m.sortOrder), to_string(now)});
+    if (!m.configJson.empty()) {
+        write(db,
+            "INSERT INTO star_effect_catalog "
+            "(effect_id,title,subtitle,badge_label,category,price,status,sort_order,updated_ms,config_json) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?) "
+            "ON DUPLICATE KEY UPDATE "
+            "title=VALUES(title),subtitle=VALUES(subtitle),badge_label=VALUES(badge_label),"
+            "category=VALUES(category),price=VALUES(price),status=VALUES(status),"
+            "sort_order=VALUES(sort_order),updated_ms=VALUES(updated_ms),config_json=VALUES(config_json)",
+            {m.effectId, m.title, m.subtitle, m.badgeLabel, m.category,
+             to_string(m.price), to_string(m.status), to_string(m.sortOrder), to_string(now), m.configJson});
+    } else {
+        write(db,
+            "INSERT INTO star_effect_catalog "
+            "(effect_id,title,subtitle,badge_label,category,price,status,sort_order,updated_ms) "
+            "VALUES(?,?,?,?,?,?,?,?,?) "
+            "ON DUPLICATE KEY UPDATE "
+            "title=VALUES(title),subtitle=VALUES(subtitle),badge_label=VALUES(badge_label),"
+            "category=VALUES(category),price=VALUES(price),status=VALUES(status),"
+            "sort_order=VALUES(sort_order),updated_ms=VALUES(updated_ms)",
+            {m.effectId, m.title, m.subtitle, m.badgeLabel, m.category,
+             to_string(m.price), to_string(m.status), to_string(m.sortOrder), to_string(now)});
+    }
     write(db, "INSERT INTO admin_event(at_ms,kind,actor,account,reason) VALUES(?,?,?,?,?)",
         {to_string(now), "effectSave", c.admin, "",
          string("effect:") + m.effectId + " " + m.title + " " + to_string(m.price)});
@@ -825,11 +848,17 @@ Result PointsDao::execute(const Command& c) {
     auto& db=*conn;
     const bool touchesEffects =
         (c.op=="shop" || c.op=="buyStyle" || c.op=="wearStyle" || c.op=="buyEffect" ||
+         c.op=="effectLookup" ||
          c.op=="catalogList" || c.op=="effectCatalogList" ||
          c.op=="effectCatalogSave" || c.op=="effectCatalogToggle");
     if (touchesEffects) ensureEffectTables(db);
     db.setAutoCommit(false);
     Result out;
+    if (c.op=="effectLookup") {
+        out.catalogEffects = loadEffectCatalog(db);
+        db.commit();
+        return out;
+    }
     if (c.op=="catalogList" || c.op=="catalogSave" || c.op=="catalogToggle") {
         if (c.op=="catalogList") {
             out.catalogSuites = loadCatalog(db);

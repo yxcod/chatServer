@@ -20,6 +20,7 @@
 #include "PointsDao.h"
 #include "PointsService.h"
 #include "ThemePackStore.h"
+#include "EffectPackStore.h"
 #include "SystemNoticeService.h"
 #include "PlanService.h"
 #include "DriveService.h"
@@ -825,6 +826,20 @@ void install()
         std::filesystem::path filePath;
         std::string mime;
         if (!theme_packs::resolveFile(packId, fileRel, filePath, mime)) {
+            auto resp = HttpResponse::newHttpResponse();
+            resp->setStatusCode(k404NotFound);
+            return cb(resp);
+        }
+        auto resp = HttpResponse::newFileResponse(filePath.string(), "", CT_CUSTOM, mime, req);
+        resp->addHeader("Cache-Control", "public, max-age=31536000, immutable");
+        cb(resp);
+    }, {Get});
+    app().registerHandler("/api/star-shop/effect-pack/file", [](const HttpRequestPtr &req, Callback &&cb) {
+        const auto packId = req->getParameter("pack");
+        const auto fileRel = req->getParameter("file");
+        std::filesystem::path filePath;
+        std::string mime;
+        if (!effect_packs::resolveFile(packId, fileRel, filePath, mime)) {
             auto resp = HttpResponse::newHttpResponse();
             resp->setStatusCode(k404NotFound);
             return cb(resp);
