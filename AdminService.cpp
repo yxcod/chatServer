@@ -21,6 +21,7 @@
 #include "PointsService.h"
 #include "ThemePackStore.h"
 #include "EffectPackStore.h"
+#include "SparkService.h"
 #include "SystemNoticeService.h"
 #include "PlanService.h"
 #include "DriveService.h"
@@ -816,6 +817,25 @@ void install()
         } catch (int status) { data["code"]=status; }
         catch (...) {
             LOG_ERROR << "Points operation failed";
+            data["code"]=503;
+        }
+        reply(cb,200,data);
+    }, {Post});
+    app().registerHandler("/api/spark", [](const HttpRequestPtr &req, Callback &&cb) {
+        Value data;
+        try {
+            require(req->body().size() <= 4096);
+            const auto body = req->getJsonObject();
+            require(body != nullptr);
+            const auto actor = req->attributes()->get<std::string>("verified-actor");
+            const auto result = spark::handleApi(*body, actor);
+            data = result.response;
+            if (result.notifyPeer && !result.peerId.empty()) {
+                ChatWSServer::notifySparkEvent(result.peerId, result.peerEvent);
+            }
+        } catch (int status) { data["code"]=status; }
+        catch (...) {
+            LOG_ERROR << "Spark operation failed";
             data["code"]=503;
         }
         reply(cb,200,data);

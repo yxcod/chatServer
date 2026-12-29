@@ -22,6 +22,7 @@ class ChatWSServer : public WebSocketController<ChatWSServer>
 {
 public:
     static void notifySystemNotices(const std::vector<std::string>& accounts) noexcept;
+    static void notifySparkEvent(const std::string& userId, const Json::Value& event) noexcept;
     static void publishPoints(const std::vector<std::string>& users, Json::Value message);
     static bool mayReadPrivate(const std::string& actor, const std::string& owner,
                                const std::string& name, int type);

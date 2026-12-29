@@ -19,6 +19,7 @@
 #include "GroupChatDao.h"
 #include "GroupMemberDao.h"
 #include "UserInfoDao.h"
+#include "SparkService.h"
 #include <algorithm>
 #include <chrono>
 #include <array>
@@ -867,6 +868,14 @@ void ChatWSServer::notifySystemNotices(const std::vector<std::string>& accounts)
     }
 }
 
+void ChatWSServer::notifySparkEvent(const std::string& userId, const Json::Value& event) noexcept
+{
+    if (userId.empty()) return;
+    try {
+        sendToUsers({userId}, event);
+    } catch (...) {}
+}
+
 void ChatWSServer::publishPoints(const std::vector<std::string>& users, Json::Value message)
 {
     const bool group = message["receiveType"].asInt()==2;
@@ -1249,6 +1258,11 @@ void ChatWSServer::processMessage(const WebSocketConnectionPtr& conn,
         pushExtras["preview"] = preview;
         JPushService::pushToUsers(
             {receiveId}, senderName, preview, pushExtras);
+        const auto sparkEv = spark::onDirectChatMessage(authenticatedUser, receiveId);
+        if (sparkEv.emit) {
+            sendToUsers({authenticatedUser}, sparkEv.forSender);
+            sendToUsers({receiveId}, sparkEv.forReceiver);
+        }
     }
     // 消息已读回执
     else if (msgType == "chatCallback")
