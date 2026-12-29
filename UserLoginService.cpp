@@ -4,6 +4,7 @@
 
 #include "UserLoginService.h"
 #include "LoginDao.h"
+#include "GameOpsModel.h"
 #include "PasswordRecovery.h"
 #include "ChatManageController.h"
 #include "UserInfoDao.h"
@@ -78,7 +79,7 @@ Json::Value UserLoginService::registerUser(const std::string& account, const std
 
 }
 
-Json::Value UserLoginService::login(const std::string& account, const std::string& password)
+Json::Value UserLoginService::login(const std::string& account, const std::string& password,bool game)
 {
 	// 100 鎴愬姛鐧婚檰 101 瀵嗙爜閿欒 102 鐢ㄦ埛涓嶅瓨鍦?103 鐢ㄦ埛琚皝绂?
 	LoginDao loginDao;
@@ -106,7 +107,14 @@ Json::Value UserLoginService::login(const std::string& account, const std::strin
 		}
 		else
 		{
-			const std::uint64_t sessionVersion = loginDao.createSession(account, info.sessionVersion);
+			if(game){
+                try {
+                    returnJson["token"]=livegames::gameLogin(account,info.sessionVersion);
+                    returnJson["code"]=100;
+                } catch(...) { returnJson["code"]=105; }
+                return returnJson;
+            }
+            const std::uint64_t sessionVersion = loginDao.createSession(account, info.sessionVersion);
 			if (sessionVersion == 0)
 			{
 				returnJson["code"] = 105;
@@ -211,6 +219,14 @@ std::optional<std::string> UserLoginService::authenticatedAccount(
     if (!actor.empty()) return actor;
     const auto token = tokenUtil->extractBearerToken(request);
     if (!token) return std::nullopt;
+    if(token->compare(0,4,"bh8.")==0){
+        if(request->path()!="/api/points")return std::nullopt;
+        const auto q=request->getJsonObject();
+        if(!q || !q->isObject() || (*q)["op"]!="hunter")return std::nullopt;
+        auto user=livegames::gameActor(*token);
+        if(user.empty())return std::nullopt;
+        return user;
+    }
     // parsePayload verifies the signature, expiry and active session version.
     const auto payload = tokenUtil->parsePayload(*token);
     const auto account = payload.find("userId");

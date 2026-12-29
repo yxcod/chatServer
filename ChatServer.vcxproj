@@ -360,6 +360,8 @@
     <ClInclude Include="GameOpsService.inl" />
     <ClInclude Include="GameOpsModel.h" />
     <ClInclude Include="HunterDao.inl" />
+    <ClInclude Include="HunterSeason.inl" />
+    <ClInclude Include="HunterSession.inl" />
     <ClInclude Include="HunterService.inl" />
     <ClInclude Include="PointsModel.h" />
     <ClInclude Include="SystemNoticeModel.h" />

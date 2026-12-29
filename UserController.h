@@ -75,7 +75,7 @@ public:
 		std::string userAccount = (*json)["userName"].asString();
 		std::string password = (*json)["password"].asString();
 		UserLoginService login;
-		auto result = login.login(userAccount, password);
+		auto result = login.login(userAccount, password, (*json)["game"]=="bug_hunter");
 		consoleapp::recordLogin(userAccount, result["code"].asInt(), req->peerAddr().toIp(),
                                 req->getHeader("x-forwarded-for"));
         result["safety"] = consoleapp::safetyStatus();

@@ -15,7 +15,7 @@ public:
 	//注册
 	Json::Value registerUser(const std::string& account, const std::string& password);
 	//登录
-	Json::Value login(const std::string& account,const std::string& password);
+	Json::Value login(const std::string& account,const std::string& password,bool game=false);
 	//修改密码
 	Json::Value changePassword(const std::string& account, const std::string& oldPassword, const std::string& newPassword);
     Json::Value requestRecoveryCode(const std::string& account);

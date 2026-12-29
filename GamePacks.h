@@ -76,6 +76,15 @@ inline void array(const Value& v,unsigned low,unsigned high){
 }
 inline void validateHunter(const Value& d){
     const auto &heroes=d["heroes"],&stages=d["stages"],&goods=d["goods"],&enemies=d["enemies"];
+    if(d["season"].asInt()==8){
+        need(d["minClient"].asInt()>=8 && stages.size()>=7 && heroes.size()>=6 && goods.size()>=6);
+        need(heroes[4]["sku"].asInt()==5 && !goods[4]["active"].asBool());
+        for(auto& s:stages){
+            num(s["slot"],0,6);title(s["material"],18);num(s["mechanic"],1,7);
+        }
+        need(stages[0]["difficulty"].asInt()*46>stages[2]["difficulty"].asInt()*19);
+        need(stages[0]["pace"].asInt()*120<stages[2]["pace"].asInt()*148);
+    }
     array(heroes,3,64);array(stages,3,100);array(goods,3,128);array(enemies,6,64);
     std::set<int> actors;
     int i=0;
@@ -136,7 +145,7 @@ inline Value effective(const ReleaseModel& m){
     auto changes=parse(m.tuning);array(changes,0,240);
     static const std::map<string,std::set<string>> allowed={
         {"heroes",{"health","attack","rate"}},{"goods",{"price","active"}},
-        {"stages",{"difficulty","pace","bonus","barrage","picks","gates","waves","reinforce"}},
+        {"stages",{"difficulty","pace","bonus","barrage","picks","gates","waves","reinforce","slot","mechanic"}},
         {"enemies",{"health","speed","damage"}},{"events",{"active","start","end","name"}}};
     for(const auto& c:changes){
         auto group=title(c["group"]),key=title(c["key"]);

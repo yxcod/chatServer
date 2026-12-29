@@ -28,13 +28,28 @@ void hunter(Db& db,const Command& c,Result& out) {
     const bool modern=cmd.release>=0;
     const bool closing=a=="finish";
     int version=closing?ext.matchRevision:ops::current(db,"bug_hunter");
-    if(closing)check(cmd.rev==p.rev,409);
+    if(closing && cmd.rev!=p.rev){
+        check(!cmd.ticket.empty() && cmd.client>=8 && cmd.rev==p.rev-1,409);
+        const auto stored=one(db,"SELECT payload FROM bh_season WHERE owner_id=?",{id});
+        check(!stored.empty(),409);
+        auto saved=livegames::parse(stored);
+        check(saved["last"].asString()==cmd.ticket && saved["release"].asInt()==cmd.release,409);
+        check(ops::current(db,"bug_hunter")==cmd.release,409);
+        auto retry=c;retry.hunter.action="load";
+        h=HunterResult{};hunter(db,retry,out);
+        const auto& receipt=saved["receipt"];
+        h.earnedGold=receipt[0].asInt();h.earnedChips=receipt[1].asInt();h.earnedXp=receipt[2].asInt();h.score=receipt[3].asInt();
+        return;
+    }
     if(modern)check(cmd.release==version,428);
     if(a=="buy" || a=="start")ops::checkHead(db,"bug_hunter",version);
     if(closing && !modern)check(!ext.matchRevision,409);
     const auto snapshot=ops::release(db,"bug_hunter",version);
     const auto data=version?livegames::effective(snapshot):Json::Value();
     const bool live=modern && version;
+    const bool season=data["season"].asInt()==8;
+    if(season)check(modern,426);
+    else check(one(db,"SELECT banned FROM bh_season WHERE owner_id=?",{id})!="1",403);
     if(live)check(cmd.client>=data["minClient"].asInt(),426);
     const int chapters=live?int(data["stages"].size()):3;
     const int heroes=live?int(data["heroes"].size()):3;
@@ -56,19 +71,33 @@ void hunter(Db& db,const Command& c,Result& out) {
             if(r.getInt(2)<=products)h.orders.push_back({id,col(r,1),r.getInt(2)});
         });
     }
+    const auto now=clockMs(db);
+    auto s=season?season8::load(db,h,now):Json::Value();
+    if(season && p.cleared>=3)h.orders.push_back({id,"",5});
+    const int mode=season?s["mode"].asInt():0;
+    const int tier=season?s["tier"].asInt():0;
     auto heroSku=[&](int i){return live?data["heroes"][i]["sku"].asInt():i;};
     auto owns=[&](int sku) {
         for(const auto& o:h.orders) if(o.sku==sku) return true;
         return sku==0;
     };
     const int v=cmd.value;
-    const auto now=clockMs(db);
     bool mutate=false;
-    if(a=="friends" || a=="world") {
+    if(season && a=="world" && cmd.mode){
+        read(db,"SELECT COALESCE(NULLIF(u.nickName,''),'Player'),MAX(r.score),r.owner_id FROM bh_run r "
+            "JOIN login l ON l.id=r.owner_id LEFT JOIN userinfo u ON l.userAccount=u.userName "
+            "JOIN bh_season b ON b.owner_id=r.owner_id WHERE b.banned=0 AND l.isBan=0 AND r.mode=? AND (?=2 OR r.day_key=?) "
+            "AND NOT EXISTS(SELECT 1 FROM userBlock x WHERE (x.blockerUserName=? AND x.blockedUserName=l.userAccount) "
+            "OR (x.blockedUserName=? AND x.blockerUserName=l.userAccount)) "
+            "GROUP BY r.owner_id,u.nickName ORDER BY MAX(r.score) DESC,r.owner_id LIMIT 100",
+            {to_string(cmd.mode),to_string(cmd.mode),to_string(s["day"].asInt()),c.actor,c.actor},[&](Row& r){
+                h.ranks.push_back({col(r,1),0,0,0,r.getInt(2),0,col(r,3)==id,0});
+            });
+    }else if(a=="friends" || a=="world") {
         const bool friends=a=="friends";
         string query="SELECT COALESCE(NULLIF(u.nickName,''),'Player'),p.hero,p.lv,p.cleared,p.high_score,"
-                     "p.wins,p.owner_id,p.played_ms,COALESCE(x.hero,p.hero),COALESCE(x.cleared,p.cleared) FROM bh_player p JOIN login l ON l.id=p.owner_id LEFT JOIN bh_online x ON x.owner_id=p.owner_id "
-                     "LEFT JOIN userinfo u ON u.userName=l.userAccount WHERE l.isBan=0 AND "
+                     "p.wins,p.owner_id,p.played_ms,COALESCE(x.hero,p.hero),COALESCE(x.cleared,p.cleared),COALESCE(JSON_EXTRACT(bs.payload,'$.level'),0) FROM bh_player p JOIN login l ON l.id=p.owner_id LEFT JOIN bh_online x ON x.owner_id=p.owner_id "
+                     "LEFT JOIN bh_season bs ON bs.owner_id=p.owner_id LEFT JOIN userinfo u ON u.userName=l.userAccount WHERE COALESCE(bs.banned,0)=0 AND l.isBan=0 AND "
                      "NOT EXISTS(SELECT 1 FROM userBlock b WHERE (b.blockerUserName=? AND b.blockedUserName=l.userAccount)"
                      " OR (b.blockedUserName=? AND b.blockerUserName=l.userAccount)) ";
         Args args{c.actor,c.actor};
@@ -80,11 +109,11 @@ void hunter(Db& db,const Command& c,Result& out) {
         read(db,query+"ORDER BY p.high_score DESC,p.owner_id LIMIT 100",args,[&](Row& r){
             int hero=live && r.getInt(9)<heroes?r.getInt(9):r.getInt(2);
             int done=live?(std::min)(chapters,(std::max)(r.getInt(4),r.getInt(10))):r.getInt(4);
-            h.ranks.push_back({col(r,1),hero,r.getInt(3),done,r.getInt(5),r.getInt(6),
+            h.ranks.push_back({col(r,1),hero,(std::max)(r.getInt(3),r.getInt(11)),done,r.getInt(5),r.getInt(6),
                                col(r,7)==id,friends?r.getInt64(8):0});
         });
     } else if(a=="buy") {
-        check(v>=1 && v<=products,409);
+        check(v>=1 && v<=products && !(season && v==5),409);
         const auto& product=h.products.at(v-1);
         const string previous=one(db,"SELECT COALESCE(o.sku,x.sku) FROM point_entry e LEFT JOIN bh_order o ON o.entry_id=e.id "
             "LEFT JOIN game_purchase x ON x.game='bug_hunter' AND x.entry_id=e.id WHERE e.owner_id=? AND e.request_key=?",{id,c.key});
@@ -104,8 +133,21 @@ void hunter(Db& db,const Command& c,Result& out) {
         mutate=true;
         if(a=="hero") { check(v>=0 && v<heroes && owns(heroSku(v))); p.hero=v; }
         else if(a=="route") p.route=(p.route+1)%5;
-        else if(a=="stage") { check(v>=1 && v<=chapters && v<=p.cleared+1,412); p.stage=v; }
-        else if(a=="reset") p.talents="000000000";
+        else if(a=="stage") { check(v>=1 && v<=chapters && v<=p.cleared+1,412);
+            if(season){
+                check(!cmd.mode || (v==1 && !cmd.tier),412);
+                check(!cmd.tier || s["best"][season8::key(v,cmd.tier-1)].asInt()==100,412);
+                s["tier"]=cmd.tier;s["mode"]=cmd.mode;
+            }
+            p.stage=v; }
+        else if(a=="reset"){
+            if(!season){
+                int used=0;
+                for(char x:p.talents)used+=x-'0';
+                check(used<=22,426);
+            }
+            p.talents="000000000";
+        }
         else if(a=="invest") {
             int left=p.level+2;
             for(char x:p.talents) left-=x-'0';
@@ -115,22 +157,32 @@ void hunter(Db& db,const Command& c,Result& out) {
         } else if(a=="upgrade") {
             static const int cost[]={0,100,150,220,300,400,530,660,800,1000,1150,1300,1460,1630,1810,2000,2210,2440,2700,3000};
             int chips=p.level==10?6:0, xp=20+12*p.level;
-            check(p.level>=1 && p.level<20 && p.gold>=cost[p.level] && p.chips>=chips && p.xp>=xp,412);
-            p.gold-=cost[p.level]; p.chips-=chips; p.xp-=xp; ++p.level;
+            int gold=p.level>=20?3000+(p.level-19)*200:cost[p.level];
+            check(p.level>=1 && p.level<(season?50:20) && p.gold>=gold && p.chips>=chips && p.xp>=xp,412);
+            p.gold-=gold; p.chips-=chips; p.xp-=xp; ++p.level;
         } else if(a=="start") {
             check(owns(heroSku(p.hero)) && p.stage<=p.cleared+1,412);
+            if(season){
+                check(!tier || s["best"][season8::key(p.stage,tier-1)].asInt()==100,412);
+                check(!mode || (p.stage==1 && !tier),412);
+                s["ticket"]=one(db,"SELECT HEX(RANDOM_BYTES(16))");
+                s["release"]=version;s["seed"]=s["day"];s["last"]="";
+            }
         } else if(a=="finish") {
             // One timed ticket per revision. Never accept client inventory, XP or scores.
             const int t=cmd.seconds,k=cmd.kills;
             const int pace=live?data["stages"][p.stage-1]["pace"].asInt():100;
+            if(season)check(!cmd.ticket.empty() && s["ticket"].asString()==cmd.ticket,409);
             const int killLimit=(t+(std::max)(0,t-10)+2*(std::max)(0,t-70))*100/pace;
             check(p.started>0 && now>=p.started && now-p.started<=7200000 &&
-                  t>=0 && t<=7200 && t*1000LL<=now-p.started+1200 && k>=0 && k<=(std::min)(62000/pace,killLimit),412);
+                  t>=0 && t<=7200 && t*1000LL<=now-p.started+1200 && k>=0 && k<=(season?(std::min)(mode==2?30000:120000/pace,killLimit*(mode==2?5:tier+3)/3):(std::min)(62000/pace,killLimit)),412);
             const bool won=cmd.progress==100;
             // The client reports whole seconds, so allow the rounding interval.
-            check(t<180 ? (cmd.progress>=80*t/180 && cmd.progress<=80*(t+1)/180)
+            if(mode==1)check(t<=181 && cmd.progress==(t>=180?100:80*t/180),412);
+            else if(mode==2)check(cmd.progress==(std::min)(80,80*t/180),412);
+            else check(t<180 ? (cmd.progress>=80*t/180 && cmd.progress<=80*(t+1)/180)
                         : (cmd.progress>=80 && cmd.progress<=100),412);
-            check(!won || (k>=1 && t>=181),412);
+            check(!won || (k>=(season?15:1) && t>=(mode?180:(season?183:181))),412);
             // Rewards are bounded by the actual wave schedule in run_mods.gd.
             const int available[]={int(t>=11)+int(t>=54),int(t>=54)+int(t>=73)+int(t>=120),
                                    int(t>=120)+int(t>=168),int(t>=168),int(t>=73),
@@ -147,14 +199,35 @@ void hunter(Db& db,const Command& c,Result& out) {
             h.earnedXp=(k+10*elites)*(p.level>=5?12:11)/10+(won?100:0);
             h.earnedChips=2*elites+cmd.drops[2]+2*cmd.drops[3]+cmd.drops[5]+(won?4:0);
             h.score=(k*100+cmd.progress*50+(won?2000:0))*p.stage;
+            if(season)season8::settle(db,s,h,cmd,data["stages"][p.stage-1],now);
             check(p.gold<2000000000 && p.xp<2000000000 && p.chips<2000000000 && p.runs<2000000000,409);
             p.gold+=h.earnedGold; p.xp+=h.earnedXp; p.chips+=h.earnedChips;
-            p.high=(std::max)(p.high,h.score);
-            auto& best=p.progress.at(p.stage-1);
-            best=(std::max)(best,cmd.progress);
-            if(won) { ++p.wins; p.cleared=(std::max)(p.cleared,p.stage); }
+            if(!mode){
+                p.high=(std::max)(p.high,h.score);
+                auto& best=p.progress.at(p.stage-1);
+                best=(std::max)(best,cmd.progress);
+                if(won) { ++p.wins; p.cleared=(std::max)(p.cleared,p.stage); }
+            }
+            if(season && won && p.stage==3 && !owns(5))h.orders.push_back({id,"",5});
             ++p.runs; p.played=now;
+        } else if(season && a=="wear"){
+            check(v>=3 && v<=products && owns(v) && data["goods"][v-1]["kind"]=="trail",412);
+            auto slot=data["goods"][v-1].get("slot","trail").asString();
+            const int current=s["wear"].get(slot,slot=="trail" && owns(3)?3:0).asInt();
+            s["wear"][slot]=current==v?0:v;
+        } else if(season){
+            season8::action(db,s,p,a,v,chapters);
         } else throw 400;
+    }
+    if(season){
+        s["level"]=p.level;
+        if(mutate && a!="start")s["ticket"]="";
+        h.season.payload=livegames::compact(s);
+        if(mutate){
+            s.removeMember("mail");
+            write(db,"INSERT INTO bh_season(owner_id,payload) VALUES(?,?) ON DUPLICATE KEY UPDATE payload=VALUES(payload)",
+                {id,livegames::compact(s)});
+        }
     }
     if(mutate) {
         p.started=a=="start"?now:0;
@@ -171,9 +244,16 @@ void hunter(Db& db,const Command& c,Result& out) {
                  "extra_records=VALUES(extra_records),match_revision=VALUES(match_revision)",fields);
         check(write(db,"UPDATE bh_player SET revision=?,lv=?,gold=?,xp=?,chips=?,talents=?,hero=?,route=?,stage=?,"
                        "cleared=?,progress=?,lava_progress=?,gate_progress=?,wins=?,runs=?,high_score=?,started_ms=?,played_ms=? WHERE owner_id=?",
-            {to_string(p.rev),to_string(p.level),to_string(p.gold),to_string(p.xp),to_string(p.chips),p.talents,
+            {to_string(p.rev),to_string((std::min)(20,p.level)),to_string(p.gold),to_string(p.xp),to_string(p.chips),p.talents,
              to_string(p.hero<3?p.hero:0),to_string(p.route),to_string(p.stage<=3?p.stage:1),to_string((std::min)(3,p.cleared)),to_string(p.progress[0]),to_string(p.progress[1]),to_string(p.progress[2]),
              to_string(p.wins),to_string(p.runs),to_string(p.high),to_string(p.started),to_string(p.played),id})==1,500);
+    }
+    if(!season){
+        int remaining=p.level+2;
+        for(auto& t:p.talents){
+            int rank=(std::min)(remaining,t-'0');
+            remaining-=rank;t=char('0'+rank);
+        }
     }
     const auto balance=one(db,"SELECT balance FROM point_wallet WHERE owner_id=?",{id});
     out.wallet.balance=balance.empty()?0:std::stoll(balance);

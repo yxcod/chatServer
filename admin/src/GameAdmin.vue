@@ -11,12 +11,37 @@ type Report = { current:Pack; candidates:Pack[]; history:Pack[]; invalid:string[
 const emit = defineEmits<{failed:[unknown]}>()
 const channels=ref<Channel[]>([]), game=ref(''), busy=ref(false), info=ref<Report>()
 const tab=ref('packs'), draft=ref<Pack>(), data=ref<Record<string,any>>({}), tip=ref('')
-const titles:Record<string,string>={packs:'资源发布',heroes:'角色与技能',stages:'关卡与首领',enemies:'敌人',goods:'星贝商城',events:'活动',players:'玩家榜',history:'发布记录'}
-const fields:Record<string,string[]>={heroes:['health','attack','rate'],enemies:['health','speed','damage'],goods:['price','active'],stages:['difficulty','pace','bonus','barrage','reinforce','waves','picks','gates'],events:['name','start','end','active']}
-const captions:Record<string,string>={health:'生命 %',attack:'攻击 %',rate:'攻速 %',speed:'移速 %',damage:'伤害 %',price:'价格 · 星贝',active:'启用',difficulty:'难度 %',pace:'出怪间隔 %',bonus:'通关金币',barrage:'弹幕数',reinforce:'援军编号',waves:'四阶段敌人编号',picks:'奖励时间（秒）',gates:'补给时间（秒）',name:'活动标题',start:'开始时间',end:'结束时间'}
+const titles:Record<string,string>={packs:'资源发布',heroes:'角色与技能',stages:'关卡与首领',enemies:'敌人',goods:'星贝商城',events:'活动',players:'玩家榜',mail:'运营邮件',history:'发布记录'}
+const fields:Record<string,string[]>={heroes:['health','attack','rate'],enemies:['health','speed','damage'],goods:['price','active'],stages:['difficulty','pace','bonus','barrage','reinforce','mechanic','slot','waves','picks','gates'],events:['name','start','end','active']}
+const captions:Record<string,string>={health:'生命 %',attack:'攻击 %',rate:'攻速 %',speed:'移速 %',damage:'伤害 %',price:'价格 · 星贝',active:'启用',mechanic:'机制编号 1–7',slot:'首件槽位 0–6',difficulty:'难度 %',pace:'出怪间隔 %',bonus:'通关金币',barrage:'弹幕数',reinforce:'援军编号',waves:'四阶段敌人编号',picks:'奖励时间（秒）',gates:'补给时间（秒）',name:'活动标题',start:'开始时间',end:'结束时间'}
 const skills:Record<string,string>={seek:'追踪弹',burst:'散射',clone:'镜像秒数',freeze:'减速秒数',heal:'恢复百分比',shield:'护盾时长（0.1 秒）'}
 const tabs=computed(()=>game.value==='bug_hunter'?Object.keys(titles):['packs','history'])
 const preview=computed(()=>!!draft.value && !draft.value.revision)
+const targetId=ref(''), subject=ref(''), reward=ref(100)
+let lastBody='', requestId=''
+async function operate(op:'mail'|'suspend'|'restore',owner:string){
+  if(busy.value || !/^(0|[1-9]\d{0,18})$/.test(owner))return
+  const desc=op==='mail' ? "向"+(owner==='0'?'全部玩家':'玩家 #'+owner)+"发放 "+reward.value+" 游戏金币" : (op==='restore'?'解除游戏限制':'暂停游戏访问')+" #"+owner
+  if(!confirm(desc+'？'))return
+  busy.value=true
+  const payload={game:game.value,op,owner,title:subject.value.trim(),gold:reward.value}
+  try{
+    const body=JSON.stringify(payload)
+    if(body!==lastBody){
+      requestId=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('')
+      lastBody=body
+    }
+    await request('games',{...payload,key:requestId})
+    if(op==='mail'){subject.value='';targetId.value=''}
+    else {
+      const player=info.value?.players.find(p=>p.owner===owner)
+      if(player)player.banned=op==='suspend'
+    }
+    tip.value=desc+' · 已完成'
+    lastBody=''
+  }catch(e){tip.value='操作未确认，请核对后重试';emit('failed',e)}
+  finally{busy.value=false}
+}
 function select(p?:Pack){
   draft.value=p
   data.value=JSON.parse(JSON.stringify(p?.data||{}))
@@ -85,7 +110,7 @@ defineExpose({load})
       <div v-for="(n,k) in {'玩家总数':info.users,'累计对局':info.runs,'成交笔数':info.sales,'消耗星贝':info.spent}" :key="k">{{k}}<b>{{n.toLocaleString()}}</b></div>
     </div>
     <nav class="strip"><button v-for="k in tabs" :key="k" :class="{chosen:k===tab}" @click="tab=k">{{titles[k]}}</button></nav>
-    <div class="strip panel" v-if="draft && !['history','players'].includes(tab)">
+    <div class="strip panel" v-if="draft && !['history','players','mail'].includes(tab)">
       <strong>{{preview?'待发布预览':'线上 #'+draft.revision}} · {{data.label}} v{{data.version}}</strong>
       <span>最低客户端 {{data.minClient}}</span>
       <button v-if="preview||dirty" :disabled="busy" @click="select(info.current.revision?info.current:undefined)">取消修改</button>
@@ -115,26 +140,39 @@ defineExpose({load})
         <button :disabled="busy||dirty||preview||h.revision===info.current.revision" @click="publish(h.revision)"><RotateCcw :size="15"/>恢复此版本</button>
       </div>
     </article>
+    <article v-else-if="tab==='mail'">
+      <h3>补给邮件</h3>
+      <p>仅发放游戏金币，每封有效期 30 天，每人限领一次。在游戏「任务」中领取。填 0 将覆盖全服，包括有效期内的新玩家。</p>
+      <div class="strip">
+        <label>玩家 ID<input v-model.trim="targetId" placeholder="玩家榜中的数字 ID"></label>
+        <label>标题<input v-model="subject" maxlength="15" placeholder="维护补给"></label>
+        <label>金币<input type="number" min="1" max="10000" v-model.number="reward"></label>
+        <button :disabled="busy||!subject.trim()||!/^(0|[1-9]\d{0,18})$/.test(targetId)||!Number.isInteger(reward)||reward<1||reward>10000" @click="operate('mail',targetId)">确认发放</button>
+      </div>
+    </article>
     <article v-else-if="tab==='players'">
       <h3>最高分前 100 名</h3>
-      <table><thead><tr><th>名次</th><th>昵称</th><th>等级</th><th>最高分</th><th>胜利</th><th>通关章节</th><th>最近游玩</th></tr></thead>
-        <tbody><tr v-for="(p,i) in info.players" :key="i"><td>{{i+1}}</td><td>{{p.nick}}</td><td>{{p.level}}</td><td>{{p.score}}</td><td>{{p.wins}}</td><td>{{p.cleared}}</td><td>{{date(p.played)}}</td></tr></tbody>
+      <table><thead><tr><th>名次</th><th>玩家 ID</th><th>昵称</th><th>库存</th><th>等级</th><th>最高分</th><th>胜利</th><th>通关章节</th><th>最近游玩</th><th>游戏访问</th></tr></thead>
+        <tbody><tr v-for="(p,i) in info.players" :key="i"><td>{{i+1}}</td><td>{{p.owner}}</td><td>{{p.nick}}</td><td>{{p.gear}}</td><td>{{p.level}}</td><td>{{p.score}}</td><td>{{p.wins}}</td><td>{{p.cleared}}</td><td>{{date(p.played)}}</td><td><button :disabled="busy" @click="operate(p.banned?'restore':'suspend',p.owner)">{{p.banned?'解封':'暂停'}}</button></td></tr></tbody>
       </table>
     </article>
     <template v-else>
-      <p v-if="tab==='stages' && draft">出怪间隔可设为 50–100%，数值越小出怪越快。援军填 0 表示关闭。时间数组依次输入 3 次奖励和 8 次补给的秒数，同类至少间隔 8 秒，最晚为 168 秒。</p>
+      <p v-if="tab==='stages' && draft">机制按加速、热量、磁暴、残影、废料、氧气、矩阵编号 1–7。槽位按键盘、主机、鼠标、显卡、耳机、显示器、随机编号 0–6。出怪间隔可设为 50–100%，数值越小出怪越快。援军填 0 表示关闭。时间数组依次输入 3 次奖励和 8 次补给的秒数，同类至少间隔 8 秒，最晚为 168 秒。</p>
       <p v-if="tab==='goods' && draft">商品下架后保留已购权益。价格须为 1 至 1,000,000 的整数。</p>
       <p v-if="!data[tab]?.length">{{draft?'此版本暂无内容':'请先在资源发布中选择预览'}}</p>
       <div class="editors">
       <article v-for="(r,i) in data[tab]" :key="tab+String(i)">
         <h3><i v-if="r.tint" :style="{backgroundColor:'#'+r.tint}" />{{r.id??i}} · {{r.name}} {{r.skill||r.boss||''}}</h3>
-        <p v-if="r.desc">{{r.desc}}</p>
+        <p v-if="r.mechanic">机制 {{r.mechanic}} · {{['加速带','热量','磁暴','残影','废料','氧气','矩阵'][r.mechanic-1]}}</p>
+        <p v-else-if="r.desc">{{r.desc}}</p>
+        <p v-if="r.material">掉落 {{r.material}} · {{['键盘','主机','鼠标','显卡','耳机','显示器','全槽随机'][r.slot]}} · 调试 / 超频 / 崩坏</p>
+        <p v-if="tab==='goods' && data.season===8 && r.id===5">第三章通关解锁，不参与出售</p>
         <p v-if="r.powers?.length">{{r.powers.map((p:any)=>(skills[p.type]||p.type)+' × '+p.value).join(' · ')}}</p>
         <div class="strip">
-          <label v-for="k in fields[tab]" :key="k">{{captions[k]}}
+          <label v-for="k in fields[tab].filter(key=>key in r)" :key="k">{{captions[k]}}
             <input v-if="Array.isArray(r[k])" :value="JSON.stringify(r[k])" @change="setArray(r,k,$event)">
             <input v-else-if="k==='start'||k==='end'" type="datetime-local" :value="clock(r[k])" @change="r[k]=new Date(($event.target as HTMLInputElement).value).getTime()/1000||0">
-            <input v-else-if="k==='active'" type="checkbox" v-model="r[k]">
+            <input v-else-if="k==='active'" type="checkbox" :disabled="tab==='goods' && data.season===8 && r.id===5" v-model="r[k]">
             <input v-else-if="k==='name'" v-model="r[k]">
             <input v-else type="number" v-model.number="r[k]">
           </label>

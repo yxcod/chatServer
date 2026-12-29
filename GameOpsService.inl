@@ -6,7 +6,17 @@ Request command(const Value& q,const string& admin){
     if(admin.empty())need(c.op=="manifest"||c.op=="chunk",403);
     if(c.op=="index")return c;
     c.game=title(q["game"]);need(slug(c.game));
-    if(c.op=="chunk"){
+    if(c.op=="mail" || c.op=="suspend" || c.op=="restore"){
+        need(c.game=="bug_hunter" && !admin.empty(),403);
+        c.owner=title(q["owner"],19);
+        need(c.owner.find_first_not_of("0123456789")==string::npos && (c.owner=="0"||c.owner[0]!='0'));
+        if(c.op=="mail"){
+            c.title=title(q["title"],45);
+            c.gold=num(q["gold"],1,10000);
+            c.key=title(q["key"],32);
+            need(c.key.size()==32 && c.key.find_first_not_of("0123456789abcdef")==string::npos);
+        }else need(c.owner!="0");
+    }else if(c.op=="chunk"){
         c.hash=title(q["hash"],64);c.offset=num(q["offset"],0,8388608);
         c.revision=num(q["revision"],1,2000000000);
     }else if(c.op=="publish"||c.op=="tune"||c.op=="rollback"){
@@ -47,7 +57,7 @@ Value reply(const Request& q,const Report& out){
     v["users"]=Json::Int64(out.users);v["runs"]=Json::Int64(out.runs);
     v["sales"]=Json::Int64(out.sales);v["spent"]=Json::Int64(out.spent);
     for(auto& p:out.players){
-        Value r;r["nick"]=p.nick;r["level"]=p.level;r["score"]=p.score;r["wins"]=p.wins;r["cleared"]=p.cleared;
+        Value r;r["owner"]=p.owner;r["gear"]=p.gear;r["banned"]=p.banned;r["nick"]=p.nick;r["level"]=p.level;r["score"]=p.score;r["wins"]=p.wins;r["cleared"]=p.cleared;
         r["played"]=Json::Int64(p.played);v["players"].append(r);
     }
     return v;

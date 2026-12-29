@@ -10,15 +10,28 @@ void summary(Db& db,Report& out,const string& game){
         out.sales=r.getInt64(1);out.spent=r.getInt64(2);
     });
     read(db,"SELECT COALESCE(NULLIF(u.nickName,''),'Player'),p.lv,p.high_score,p.wins,"
-        "GREATEST(p.cleared,COALESCE(x.cleared,0)),p.played_ms FROM bh_player p JOIN login l ON l.id=p.owner_id "
+        "GREATEST(p.cleared,COALESCE(x.cleared,0)),p.played_ms,p.owner_id,COALESCE(b.payload,'{}'),COALESCE(b.banned,0) "
+        "FROM bh_player p JOIN login l ON l.id=p.owner_id LEFT JOIN bh_season b ON b.owner_id=p.owner_id "
         "LEFT JOIN userinfo u ON u.userName=l.userAccount LEFT JOIN bh_online x ON p.owner_id=x.owner_id "
         "WHERE l.isBan=0 ORDER BY p.high_score DESC,p.owner_id LIMIT 100",{},[&](Row& r){
-        out.players.push_back({col(r,1),r.getInt(2),r.getInt(3),r.getInt(4),r.getInt(5),r.getInt64(6)});
+        auto s=parse(col(r,8));
+        out.players.push_back({col(r,7),int(s["bag"].size()),r.getInt(9)!=0,col(r,1),(std::max)(r.getInt(2),s["level"].asInt()),r.getInt(3),r.getInt(4),r.getInt(5),r.getInt64(6)});
     });
 }
 Report run(Db& db,const Request& q){
     Report out;
     auto game=q.game;
+    if(q.op=="mail"||q.op=="suspend"||q.op=="restore"){
+        if(q.owner!="0")need(one(db,"SELECT owner_id FROM bh_player WHERE owner_id=? FOR UPDATE",{q.owner})==q.owner,404);
+        if(q.op=="mail"){
+            write(db,"INSERT INTO bh_mail(recipient,title,gold,actor,created_ms,request_key) VALUES(?,?,?,?,?,?) "
+                "ON DUPLICATE KEY UPDATE id=id",{q.owner,q.title,to_string(q.gold),q.actor,to_string(clockMs(db)),q.key});
+            need(one(db,"SELECT request_key FROM bh_mail WHERE request_key=? AND recipient=? AND title=? AND gold=? AND actor=?",
+                {q.key,q.owner,q.title,to_string(q.gold),q.actor})==q.key,409);
+        }else write(db,"INSERT INTO bh_season(owner_id,payload,banned) VALUES(?,'{}',?) ON DUPLICATE KEY UPDATE banned=VALUES(banned)",
+             {q.owner,q.op=="suspend"?"1":"0"});
+        return out;
+    }
     if(q.op=="index"){
         std::map<string,int> registry;
         if(fs::is_directory(root()))for(auto& d:fs::directory_iterator(root())){

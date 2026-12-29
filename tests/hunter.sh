@@ -20,6 +20,7 @@ CREATE TABLE userinfo(userName VARCHAR(50) UNIQUE,nickName VARCHAR(64));
 CREATE TABLE friendrelation(status INT,fromUserId VARCHAR(50),toUserId VARCHAR(50));
 CREATE TABLE userBlock(blockerUserName VARCHAR(50),blockedUserName VARCHAR(50));
 INSERT INTO login VALUES (1,'alice',0),(2,'bob',0),(3,'cathy',0),(4,'banned',1);
+ALTER TABLE login ADD sessionVersion BIGINT UNSIGNED NOT NULL DEFAULT 7;
 INSERT INTO userinfo VALUES ('alice','A'),('bob','B'),('cathy','C');
 INSERT INTO friendrelation VALUES (1,'bob','alice');
 SQL
@@ -27,7 +28,9 @@ db "$TEST_SCHEMA" <sql/points.sql
 db "$TEST_SCHEMA" <sql/bug_hunter.sql
 db "$TEST_SCHEMA" <sql/bug_hunter.sql
 db "$TEST_SCHEMA" <sql/game_ops.sql
+db "$TEST_SCHEMA" <sql/hunter_082.sql
 db "$TEST_SCHEMA" <sql/game_ops.sql
+db "$TEST_SCHEMA" <sql/hunter_082.sql
 db "$TEST_SCHEMA" -e "INSERT INTO point_wallet VALUES(1,500),(2,0),(3,1000)"
 cat >"$tmp/main.cc" <<'CPP'
 #include "PointsModel.h"
@@ -70,9 +73,11 @@ sed -n '/^void check(bool/,/^PointGiftModel loadGift/{ /^PointGiftModel loadGift
 sed -n '/^string resolve(/,/^}/p' PointsDao.cpp >>"$tmp/main.cc"
 sed -n '/^void valid(/,/^#include "HunterService.inl"/p' PointsService.cpp >>"$tmp/main.cc"
 cat >>"$tmp/main.cc" <<'CPP'
+#include "HunterSession.inl"
 #include "GameRelease.inl"
 #include "GameOpsDao.inl"
 #include "GameOpsService.inl"
+#include "HunterSeason.inl"
 #include "HunterDao.inl"
 int main(int argc,char** argv){
     Db* db=mysql_init(nullptr);
@@ -80,7 +85,16 @@ int main(int argc,char** argv){
     Json::Value q,out;std::cin>>q;
     try {
         exec(*db,"START TRANSACTION");
-        if(q["op"]=="games"){
+        if(q["op"]=="session"){
+            gameauth::save(*db,"alice",7,"fixture1");
+            assert(gameauth::actor(*db,"fixture1")=="alice");
+            gameauth::save(*db,"alice",7,"fixture2");
+            assert(gameauth::actor(*db,"fixture1").empty());
+            assert(gameauth::actor(*db,"fixture2")=="alice");
+            exec(*db,"UPDATE login SET sessionVersion=8 WHERE id=1");
+            assert(gameauth::actor(*db,"fixture2").empty());
+            out["code"]=100;
+        }else if(q["op"]=="games"){
             q["op"]=q["operation"];auto req=gameapi::command(q,string(argv[1])=="admin"?"ops":"");
             out=gameapi::reply(req,ops::run(*db,req));
         }else{
@@ -104,6 +118,7 @@ def query(sql):
 def call(user,action,**q):
     q.setdefault("account",user)
     return json.loads(subprocess.check_output([sys.argv[1],user],input=json.dumps(dict(q,action=action)),text=True))
+assert call("alice","fixture",op="session")["code"]==100
 assert call("alice","load",account="bob")["code"]==400
 assert call("banned","load")["code"]==403
 assert call("bob","hero",value=1,rev=0)["code"]==403
@@ -198,6 +213,82 @@ assert act("load",5)["player"]["stage"]==4
 assert ops("chunk",False,revision=5,offset=0,hash="0"*64)["code"]==404
 assert ops("detail")["sales"]>=2
 assert ops("detail",game="another")["sales"]==0
+assert publish("awakening",5)["current"]["revision"]==6
+assert act("load",6)["code"]==426
+for group,key,index,value in [("goods","active",4,True),("stages","difficulty",2,300),("stages","pace",2,60),("stages","mechanic",0,8)]:
+    assert ops("tune",head=6,tuning=[dict(group=group,key=key,index=index,value=value)])["code"]==400
+def request(action,**args):
+    return call("alice",action,client=8,release=6,**args)
+def send(action,**args):
+    return request(action,rev=request("load")["player"]["rev"],**args)
+p=request("load")["player"]
+assert p["season"]["best"]["3-0"]==100 and 5 in p["items"]
+assert send("stage",value=1,tier=2)["code"]==412
+assert send("stage",value=4,tier=1)["code"]==412
+assert send("stage",value=1,tier=1)["code"]==100
+def run(tier,mode=0,t=185,progress=100):
+    p=send("start")["player"]
+    query("UPDATE bh_player SET started_ms=started_ms-200000 WHERE owner_id=1")
+    payload=dict(params,ticket=p["season"]["ticket"],rev=p["rev"],seconds=t,progress=progress)
+    assert request("finish",**dict(payload,ticket="0"*32))["code"]==409
+    with concurrent.futures.ThreadPoolExecutor(3) as ex:
+        results=list(ex.map(lambda _:request("finish",**payload),range(3)))
+    assert all(v["code"]==100 for v in results),results[0].get("code")
+    assert results[0]==results[1]==results[2]
+    s=results[0]["player"]["season"]
+    assert len(s["loot"])==4+(1<<tier if progress==100 else 0)+(t//60 if mode==2 else 0)
+    assert s["loot"][0]["slot"]==0
+    return s
+run(1)
+assert send("stage",value=2,tier=2)["code"]==412
+assert send("stage",value=1,tier=2)["code"]==100
+s=run(2)
+assert s["best"]["1-2"]==100 and len(s["bag"])==14
+assert query("SELECT COUNT(*) FROM bh_run")=="2"
+assert send("master",value=1)["player"]["season"]["master"]["1"]==1
+assert send("claim",value=1)["code"]==100
+assert send("claim",value=1)["code"]==412
+assert send("forge",value=1)["player"]["season"]["bag"][0]["plus"]==1
+assert send("equip",value=1)["code"]==100
+assert send("lock",value=1)["code"]==100
+assert send("salvage",value=3)["code"]==400
+assert send("best",value=0)["code"]==100
+assert send("stage",mode=1,value=1)["code"]==100
+run(0,1,180)
+assert send("stage",mode=2,value=1)["code"]==100
+run(0,2,185,80)
+for i in (1,2):assert request("world",mode=i)["rows"][0]["self"]
+assert request("load")["player"]["cleared"]==3
+assert ops("suspend",owner="1")["code"]==100
+assert request("load")["code"]==403
+assert ops("restore",owner="1")["code"]==100
+for _ in range(2):assert ops("mail",owner="1",key="d"*32,title="QA",gold=100)["code"]==100
+mail=request("load")["player"]["season"]["mail"]
+assert len(mail)==1
+assert send("mail",value=mail[0]["id"])["code"]==100
+assert send("mail",value=mail[0]["id"])["code"]==412
+# Exercise 50-level persistence, cap and deterministic crafting under the same lock.
+query("UPDATE bh_player SET gold=500000,xp=500000,chips=150 WHERE owner_id=1")
+query("UPDATE bh_season SET payload=JSON_SET(payload,'$.level',49,'$.parts',500) WHERE owner_id=1")
+assert send("upgrade")["player"]["level"]==50
+assert send("upgrade")["code"]==412
+assert request("load")["player"]["level"]==50
+for i in range(2,16):
+    assert send("forge",value=1)["player"]["season"]["bag"][0]["plus"]==i
+assert send("forge",value=1)["code"]==412
+bag=request("load")["player"]["season"]["bag"]
+query("UPDATE bh_season SET payload=JSON_SET(payload,'$.bag[1].quality',1,'$.bag[2].quality',1,'$.bag[3].quality',1,"
+      "'$.bag[1].on',0,'$.bag[2].on',0,'$.bag[3].on',0) WHERE owner_id=1")
+bag=request("load")["player"]["season"]["bag"]
+quality=next(i for i in range(5) if sum(x["quality"]==i and not x["on"] and not x["lock"] for x in bag)>=3)
+merged=send("merge",value=quality)["player"]["season"]["bag"]
+assert len(merged)==len(bag)-2 and merged[-1]["quality"]==quality+1
+assert send("salvage",value=2)["code"] in [100,412]
+assert request("load")["player"]["season"]["bag"][0]["plus"]==15
+assert send("buy",key="e"*32,value=3,amount=98)["code"]==100
+assert send("wear",value=3)["player"]["season"]["wear"]["trail"]==0
+assert send("wear",value=3)["player"]["season"]["wear"]["trail"]==3
+print("Season 8 OK / tiers, idempotency, gear, task, leaderboards, mail, ban")
 print("Hunter integration OK / publish, tune, entitlement, pinned settlement, rollback OK")
 PY
 if [ -n "${HUNTER_LOCAL_TEST:-}" ]; then "$HUNTER_LOCAL_TEST" "$tmp/request"; fi

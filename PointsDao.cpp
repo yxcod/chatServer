@@ -818,6 +818,7 @@ void act(Db& db, const Command& c, Result& out) {
     out.mine=delta;
 }
 #include "GameRelease.inl"
+#include "HunterSeason.inl"
 #include "HunterDao.inl"
 } // namespace
 

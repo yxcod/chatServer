@@ -1,5 +1,6 @@
 #include "PointsService.h"
 #include "PointsDao.h"
+#include "GamePacks.h"
 #include "ThemePackStore.h"
 #include "EffectPackStore.h"
 #include "AccessPolicy.h"
