@@ -1,7 +1,9 @@
 #ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
 #endif
+#include "NodePlan.h"
 #include "AdminService.h"
+#include "NodeLinks.h"
 #include "SingleNode.h"
 #include "AccessPolicy.h"
 #include "MediaAccessDao.h"
@@ -629,7 +631,11 @@ bool allowMedia(const drogon::HttpRequestPtr& req, const std::string& actor,
     if (file.empty()) return false;
     req->attributes()->insert("authorized-media", file);
     if (api::thumbnail::isPrivate(api::thumbnail::version(file),file)) {
-        if (!ChatWSServer::mayReadPrivate(actor,owner,name,kind)) return false;
+        if (!cluster::plan.core) {
+            Json::Value check;
+            check["actor"]=actor; check["owner"]=owner; check["name"]=name; check["kind"]=kind;
+            req->attributes()->insert("private-check", check);
+        } else if (!ChatWSServer::mayReadPrivate(actor,owner,name,kind)) return false;
         req->attributes()->insert("private-media", true);
         return true;
     }
@@ -711,7 +717,7 @@ void install()
 {
     // Load even if the admin listener is disabled. Restarting cannot lift a lock.
     safety = AdminDao::safety();
-    if (safety.phase != 0) safetyGate.close();
+    if (cluster::plan.core && safety.phase != 0) safetyGate.close();
     publishSafety();
     using namespace drogon;
     (void)media::storage(); // Outlive the monitoring thread during shutdown.
@@ -742,18 +748,22 @@ void install()
         if (!ok) result["message"] = media::fullMessage;
         reply(cb,ok ? 200 : 507,result);
     }, {Post});
-    static trantor::EventLoopThread settlement;
-    settlement.run();
-    settlement.getLoop()->queueInLoop([] { runBatch(settlement.getLoop(), false); });
-    static trantor::EventLoopThread planLoop;
-    planLoop.run();
-    planLoop.getLoop()->runAfter(15.0, [] { runBatch(planLoop.getLoop(), true); });
-    static trantor::EventLoopThread driveLoop;
-    driveLoop.run();
-    driveLoop.getLoop()->runEvery(60.0, [] {
-        try { drive::Service::collect(); }
-        catch (...) { LOG_ERROR << "Drive cleanup failed; check drive.sql"; }
-    });
+    if (cluster::plan.core) {
+        static trantor::EventLoopThread settlement;
+        settlement.run();
+        settlement.getLoop()->queueInLoop([] { runBatch(settlement.getLoop(), false); });
+        static trantor::EventLoopThread planLoop;
+        planLoop.run();
+        planLoop.getLoop()->runAfter(15.0, [] { runBatch(planLoop.getLoop(), true); });
+    }
+    if (cluster::plan.media) {
+        static trantor::EventLoopThread driveLoop;
+        driveLoop.run();
+        driveLoop.getLoop()->runEvery(60.0, [] {
+            try { drive::Service::collect(); }
+            catch (...) { LOG_ERROR << "Drive cleanup failed; check drive.sql"; }
+        });
+    }
     app().registerHandler("/api/drive", [](const HttpRequestPtr &req, Callback &&cb) {
         Value data;
         try {
@@ -843,6 +853,16 @@ void install()
     }, {Post});
     app().registerPreHandlingAdvice([](const HttpRequestPtr &req, AdviceCallback &&reject,
                                        AdviceChainCallback &&proceed) {
+        if (req->path() == cluster::privatePath || req->path() == cluster::gamePath)
+            return proceed(); // private handlers authenticate the peer separately
+        if (!cluster::plan.serves(req->path())) return reject(cluster::failure(404));
+        if (!cluster::plan.core && req->path() != "/hello") {
+            try {
+                auto lock = cluster::mediaAdmission();
+                if (!lock) return reject(cluster::failure(503));
+                req->attributes()->insert("db-lease",lock);
+            } catch (...) { return reject(cluster::failure(503)); }
+        }
         if (req->path() == "/api/safety/status" ||
             (req->path() == "/api/admin/v1" && req->localAddr().toPort() == 5556))
             return proceed();
@@ -879,11 +899,16 @@ void install()
             }
         }
         req->attributes()->insert("app-lease", lease);
+        if (req->attributes()->find("private-check"))
+            return cluster::verifyPrivate(req->attributes()->get<Value>("private-check"),
+                                          std::move(reject), std::move(proceed));
         proceed();
     });
     app().registerPostHandlingAdvice([](const HttpRequestPtr &req, const HttpResponsePtr &) {
         req->attributes()->erase("app-lease");
+        req->attributes()->erase("db-lease");
     });
+    if (!cluster::plan.core) return;
     auto path = std::getenv("BIGCHAT_ADMIN_CONFIG");
     if (!path || !*path)
         return;

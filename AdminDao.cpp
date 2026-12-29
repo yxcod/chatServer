@@ -72,6 +72,19 @@ AdminSafetyModel AdminDao::safety()
     return state;
 }
 
+// Hold a shared lock through the media handler. The safety transition's
+// UPDATE must wait for prior operations, even on another machine.
+std::shared_ptr<void> AdminDao::mediaLease()
+{
+    auto db = DatabaseConnectionPool::instance().acquire();
+    db->setAutoCommit(false);
+    bool open = false;
+    read(*db, "SELECT phase FROM admin_safety WHERE singleton=1 FOR SHARE", {},
+         [&](Row& r) { open = r.getInt(1) == 0; });
+    if (!open) return {};
+    return std::make_shared<decltype(db)>(std::move(db));
+}
+
 bool AdminDao::transition(const AdminSafetyModel &before, const AdminSafetyModel &after, AdminEventModel event)
 {
     const bool starting = before.phase == 0 && after.phase == 2;

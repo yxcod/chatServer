@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "nodes": {"main": {"ip": "127.0.0.1", "port": 5555}},
+  "core": "main",
+  "media": "main",
+  "game": "main",
+  "database": "127.0.0.1"
+}

@@ -1,6 +1,7 @@
 #pragma once
 #include "AdminModel.h"
 #include <map>
+#include <memory>
 #include <functional>
 namespace consoleapp
 {
@@ -11,6 +12,7 @@ struct AdminDao
     static Page<UserReportModel> reports(bool reviewed, int offset);
     static int pendingReports();
     static AdminSafetyModel safety();
+    static std::shared_ptr<void> mediaLease();
     static bool transition(const AdminSafetyModel &before, const AdminSafetyModel &after, AdminEventModel event);
     static bool clearChatBatch(unsigned &table);
     static Page<Account> users(const std::string &query, int state, int offset, const std::string &id,

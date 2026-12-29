@@ -167,6 +167,7 @@ int main(){
     std::unique_ptr<sql::Statement> stmt(db->createStatement());
     stmt->execute("INSERT INTO login(id,userAccount,isBan,sessionVersion) VALUES(3,'banned',1,8)");
     auto open=AdminDao::safety();
+    assert(AdminDao::mediaLease());
     assert(open.phase==0 && !open.generation);
     AdminSafetyModel clearing{1,2,now,std::string(512,'a')};
     AdminEventModel start{"","safetyStart","test","","",now};
@@ -176,6 +177,7 @@ int main(){
     assert(rejected && AdminDao::safety().phase==0 && login.isSessionActive("fixture",fresh.sessionVersion));
     start.otpStep=0;
     assert(AdminDao::transition(open,clearing,start));
+    assert(!AdminDao::mediaLease());
     assert(!AdminDao::transition(open,clearing,start));
     assert(!login.isSessionActive("fixture",fresh.sessionVersion));
     assert(!AdminDao::transition(clearing,open,start));
@@ -191,6 +193,7 @@ int main(){
     open=locked;
     open.phase=0;
     assert(AdminDao::transition(locked,open,{"","safetyStop","test","","",now}));
+    assert(AdminDao::mediaLease());
     assert(AdminDao::safety().generation==now && AdminDao::safety().phase==0);
     assert(login.loginAccount("banned").isBan==1 && login.loginAccount("closed").isBan==2);
     assert(login.loginAccount("fixture").password==fresh.password);

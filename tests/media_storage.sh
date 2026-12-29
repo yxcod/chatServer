@@ -6,6 +6,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cat > "$tmp/test.cpp" <<'CPP'
 #include "MediaStorage.h"
+#include "NodePlan.h"
 #include <cassert>
 #include <fstream>
 #include <future>
@@ -33,6 +34,17 @@ int main() {
         Storage first(home,scan,space);
         assert(first.start()==home);
         assert(first.save({{old,"12345678"}}).outcome==Outcome::saved);
+        assert(first.find(old)==home/old);
+        cluster::plan.media=false;
+        auto shared=fs::absolute("remote");
+        cluster::plan.mounts={shared};
+        assert(first.find(old).empty());
+        fs::create_directories((shared/old).parent_path());
+        std::ofstream(shared/old)<<"remote";
+        assert(first.find(old)==shared/old);
+        cluster::plan.mounts.push_back(home);
+        assert(first.find(old).empty()); // ambiguous, never delete either copy
+        cluster::plan=cluster::Plan{};
         assert(first.find(old)==home/old);
         assert(first.save({{"fileData/../invalid","test"}}).outcome==Outcome::failed);
         const auto r=first.save({{movie,"0123456789"}});

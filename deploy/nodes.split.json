@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "nodes": {
+    "main": {"ip": "10.80.0.1", "port": 5555},
+    "storage": {"ip": "10.80.0.2", "port": 5555},
+    "arena": {"ip": "10.80.0.3", "port": 5555}
+  },
+  "core": "main",
+  "media": "storage",
+  "game": "arena",
+  "database": "10.80.0.1",
+  "mediaMounts": ["//10.80.0.2/BigChatMedia"]
+}

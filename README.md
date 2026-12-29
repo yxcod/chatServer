@@ -6,7 +6,7 @@ A C++17 instant-messaging server built with Drogon, MySQL Connector/C++, OpenSSL
 
 The connection pool uses local MySQL at `127.0.0.1` (default port) and schema `chatbase`. Public IP changes do not require a database host change. Verify local TCP access and MySQL account permissions before starting the server.
 
-The current connection pool does not read `CHATSERVER_DB_HOST`, `CHATSERVER_DB_SCHEMA`, `CHATSERVER_DB_USER` or `CHATSERVER_DB_PASSWORD` from the environment.
+Without a topology the existing single-machine defaults are unchanged. See [单机与分角色部署](docs/node-roles.zh-CN.md) for the optional shared topology, Caddy routing, private link keys, and explicit MySQL credentials for media nodes.
 
 The JWT signing secret is currently fixed in `UserLoginService.cpp`, so
 `CHATSERVER_JWT_SECRET` is not required. Move it back to secure external

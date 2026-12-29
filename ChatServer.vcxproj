@@ -194,6 +194,7 @@
     <ClCompile Include="GroupResourceController.cpp" />
     <ClCompile Include="GroupResourceDao.cpp" />
     <ClCompile Include="GameRoomService.cpp" />
+    <ClCompile Include="NodeLinks.cpp" />
     <ClCompile Include="GameUdpService.cpp" />
     <ClCompile Include="GameHistoryController.cpp" />
     <ClCompile Include="GameHistoryDao.cpp" />
@@ -306,6 +307,8 @@
     <ClInclude Include="GroupResourceController.h" />
     <ClInclude Include="GroupResourceDao.h" />
     <ClInclude Include="GameRoomService.h" />
+    <ClInclude Include="NodeLinks.h" />
+    <ClInclude Include="NodePlan.h" />
     <ClInclude Include="GameUdpService.h" />
     <ClInclude Include="GameHistoryController.h" />
     <ClInclude Include="GameHistoryDao.h" />

@@ -2,6 +2,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 #endif
 
+#include "NodePlan.h"
 #include "DatabaseConnectionPool.h"
 #include "SingleNode.h"
 
@@ -10,6 +11,8 @@
 #include <stdexcept>
 #include <utility>
 #include <jdbc/mysql_driver.h>
+#include <jdbc/cppconn/prepared_statement.h>
+#include <jdbc/cppconn/resultset.h>
 
 namespace
 {
@@ -104,7 +107,17 @@ void DatabaseConnectionPool::initialize()
     user_ = "admin";
     password_ ="yexiang123";
     schema_ = "chatbase";
+    if (cluster::plan.local.ip != "0.0.0.0") {
+        host_ = cluster::plan.database;
+        if (cluster::plan.splitMedia() || host_!="127.0.0.1" ||
+            std::getenv("CHATSERVER_DB_USER") || std::getenv("CHATSERVER_DB_PASSWORD")) {
+            user_ = requireEnvironmentVariable("CHATSERVER_DB_USER");
+            password_ = requireEnvironmentVariable("CHATSERVER_DB_PASSWORD");
+        }
+    }
     maxConnections_ = readPositiveSize("CHATSERVER_DB_POOL_SIZE", 10);
+    if (!cluster::plan.core && maxConnections_ < 10)
+        throw std::runtime_error("Media worker needs at least ten pool connections");
     acquireTimeoutSeconds_ = static_cast<unsigned int>(
         readPositiveSize("CHATSERVER_DB_ACQUIRE_TIMEOUT_SECONDS", 10));
 
@@ -178,6 +191,22 @@ std::unique_ptr<sql::Connection> DatabaseConnectionPool::createPhysicalConnectio
     std::unique_ptr<sql::Connection> connection(driver->connect(host_, user_, password_));
     connection->setSchema(schema_);
     return connection;
+}
+
+// Dedicated session, never lent to handlers. Startup claims once; the
+// watchdog only verifies, never reacquires after network/session loss.
+bool DatabaseConnectionPool::ownsRoles(bool claim)
+{
+    if (claim) ownerSession_ = createPhysicalConnection();
+    if (!ownerSession_) return false;
+    const auto owns = [&](const std::string& role) {
+        std::unique_ptr<sql::PreparedStatement> query(ownerSession_->prepareStatement(
+            claim ? "SELECT GET_LOCK(?,0)" : "SELECT IS_USED_LOCK(?)=CONNECTION_ID()"));
+        query->setString(1, schema_ + ".bigchat." + role);
+        std::unique_ptr<sql::ResultSet> rows(query->executeQuery());
+        return rows->next() && rows->getInt(1)==1;
+    };
+    return (!cluster::plan.core || owns("core")) && (!cluster::plan.media || owns("media"));
 }
 
 bool DatabaseConnectionPool::isUsable(sql::Connection* connection) const noexcept

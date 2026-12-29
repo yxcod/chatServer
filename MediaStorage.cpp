@@ -1,3 +1,4 @@
+#include "NodePlan.h"
 #include "MediaStorage.h"
 #include "LargeTransfer.h"
 #include <algorithm>
@@ -297,7 +298,8 @@ struct Storage::Impl {
         for (auto disk : scan()) {
             auto it = folders.find(disk.id);
             if (it == folders.end()) {
-                fresh.push_back(disk);
+                // A new physical disk has no matching mount on the core yet.
+                if (!cluster::plan.splitMedia()) fresh.push_back(disk);
                 continue;
             }
             disk.root /= "BigChatMedia-" + it->second;
@@ -421,6 +423,8 @@ Storage &storage() {
 }
 Path Storage::start() {
     lock_guard<mutex> lock(impl->guard);
+    if (!cluster::plan.core && impl->folders.size()+1 != cluster::plan.mounts.size())
+        throw runtime_error("Configure one media mount per volume, including the working directory");
     auto d = impl->choose(1, true);
     // Prefer stable local staging so unplugging an external media volume
     // does not strand Drogon's temporary directory on an absent disk.
@@ -462,6 +466,17 @@ Path Storage::find(const Path &relative) {
             return {};
     if (!valid(relative.lexically_normal()))
         return {};
+    // Only the primary performs timed privacy and moment deletions. Never
+    // fall back to stale local copies when a remote share disappears.
+    const auto clean = relative.lexically_normal();
+    if (cluster::plan.core && !cluster::plan.media && *clean.begin() != "planData") {
+        vector<Disk> mounts;
+        for (const auto& root : cluster::plan.mounts) {
+            if (!directory(root)) return {};
+            mounts.push_back({"local","shared",root,false});
+        }
+        try { return Impl::lookup(mounts, clean); } catch (...) { return {}; }
+    }
     vector<Disk> snapshot;
     {
         lock_guard<mutex> lock(impl->guard);

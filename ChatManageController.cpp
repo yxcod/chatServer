@@ -1,3 +1,5 @@
+#include "NodePlan.h"
+#include "NodeLinks.h"
 #include "MediaStorage.h"
 #include "ChatManageController.h"
 #include "SingleNode.h"
@@ -111,7 +113,7 @@ bool bindGame(const WebSocketConnectionPtr& conn, const Json::Value& q) {
     const Lane lane = q["lane"] == "stream" ? Stream : Room;
     WebSocketConnectionPtr previous;
     const std::string room = q["roomId"].isString() ? q["roomId"].asString() : "";
-    const bool wantsUdp = lane == Stream && q["udpVersion"] == 1 &&
+    const bool wantsUdp = cluster::plan.game && lane == Stream && q["udpVersion"] == 1 &&
         !room.empty() && room.size() <= 128 && canUseGameRelay(user,room);
     Json::Value bound;
     bound["type"] = "gameBound";
@@ -258,6 +260,10 @@ void sendToUsers(const std::unordered_set<std::string>& userIds,
                  const Json::Value& event)
 {
     std::vector<WebSocketConnectionPtr> recipients;
+    if (!cluster::plan.core) {
+        cluster::gamePush(userIds,event);
+        return;
+    }
     const bool frame = event["type"] == "arenaFrame";
     std::string payload;
     if (frame) {
@@ -536,6 +542,40 @@ int jsonInt(const Json::Value& value)
     }
     return 0;
 }
+}
+
+bool cluster::checkPrivate(const std::string& actor,const std::string& owner,const std::string& name,int kind)
+{
+    return ChatWSServer::mayReadPrivate(actor,owner,name,kind);
+}
+
+void cluster::deliver(const std::unordered_set<std::string>& users,const Json::Value& event)
+{
+    sendToUsers(users,event);
+}
+
+void cluster::runGame(const std::string& user,const Json::Value& body,
+                      const std::function<void(const Json::Value&)>& reply)
+{
+    if (user.empty()) return;
+    if (body["type"]=="arenaInput") {
+        arenaInput(user,body);
+        return;
+    }
+    if (body["type"]=="gameSignal") {
+        const auto result=gameSignal(user,body);
+        if (!result.recipients.empty()) sendToUsers(result.recipients,result.update);
+        return;
+    }
+    if (body["type"]!="gameRoom") return;
+    const auto result=handleGameRoom(user,body,[] { return drogon::utils::getUuid(); });
+    reply(result.reply);
+    if (result.pickDeadline != std::chrono::steady_clock::time_point{})
+        scheduleArenaPick(result.reply["room"]["roomId"].asString(), result.pickDeadline);
+    if (!result.startArena.empty()) scheduleArena(result.startArena);
+    if (!result.recipients.empty()) sendToUsers(result.recipients,result.update);
+    for (const auto& item:result.personalUpdates)
+        sendToUsers({item.first},item.second);
 }
 
 bool ChatWSServer::mayReadPrivate(const std::string& actor, const std::string& owner,
@@ -907,6 +947,7 @@ void ChatWSServer::notifyMomentInteraction(
 void ChatWSServer::handleNewConnection(const HttpRequestPtr& req,
     const WebSocketConnectionPtr& conn)
 {
+    if (!cluster::plan.core) return conn->forceClose();
     auto lease = consoleapp::safetyGate.enter();
     if (!lease) {
         Json::Value event;
@@ -1018,12 +1059,8 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
         issueGrant(conn, jsonMsg);
         return;
     }
-    if (msgType == "gameSignal") {
-        if (identity->lane != Stream || message.size() > 16384) return;
-        const auto result = gameSignal(connectedUserName(conn), jsonMsg);
-        if (!result.recipients.empty()) sendToUsers(result.recipients, result.update);
-        return;
-    }
+    if (msgType == "gameSignal" &&
+        (identity->lane != Stream || message.size() > 16384)) return;
     if (identity->lane != Chat) {
         if (msgType == "gamePing" && jsonMsg["id"].isInt() && !connectedUserName(conn).empty()) {
             Json::Value pong;
@@ -1032,25 +1069,16 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
             conn->send(jsonString(pong));
             return;
         }
-        if (msgType != (identity->lane == Room ? "gameRoom" : "arenaInput")) return;
+        if (msgType != "gameSignal" && msgType != (identity->lane == Room ? "gameRoom" : "arenaInput")) return;
     }
 
-    if (msgType == "arenaInput")
+    if (msgType == "arenaInput" || msgType == "gameRoom" || msgType == "gameSignal")
     {
-        arenaInput(connectedUserName(conn), jsonMsg);
-        return;
-    }
-    if (msgType == "gameRoom")
-    {
-        const auto result = handleGameRoom(connectedUserName(conn), jsonMsg,
-            [] { return drogon::utils::getUuid(); });
-        conn->send(jsonString(result.reply));
-        if (result.pickDeadline != std::chrono::steady_clock::time_point{})
-            scheduleArenaPick(result.reply["room"]["roomId"].asString(), result.pickDeadline);
-        if (!result.startArena.empty()) scheduleArena(result.startArena);
-        if (!result.recipients.empty()) sendToUsers(result.recipients, result.update);
-        for (const auto& item : result.personalUpdates)
-            sendToUsers({item.first}, item.second);
+        const auto actor = connectedUserName(conn);
+        if (cluster::plan.game)
+            cluster::runGame(actor,jsonMsg,[&](const Json::Value& reply) { conn->send(jsonString(reply)); });
+        else
+            cluster::gameRequest(conn,actor,jsonMsg);
         return;
     }
 

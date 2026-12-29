@@ -63,6 +63,7 @@ public:
 
     PooledConnection acquire();
     void initialize();
+    bool ownsRoles(bool claim);
 
 private:
     friend class PooledConnection;
@@ -73,6 +74,7 @@ private:
     void returnConnection(std::unique_ptr<sql::Connection> connection) noexcept;
     bool isUsable(sql::Connection* connection) const noexcept;
 
+    std::unique_ptr<sql::Connection> ownerSession_;
     std::string host_;
     std::string user_;
     std::string password_;

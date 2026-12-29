@@ -1,5 +1,7 @@
+#include "NodePlan.h"
 #include "MediaStorage.h"
 #include "Logger.h"
+#include "NodeLinks.h"
 #include "SingleNode.h"
 #include <trantor/net/EventLoopThread.h>
 #include "CrashHandler.h"
@@ -79,16 +81,20 @@ void Logger::initService()
     // 运行服务器
     try
     {
-        drogon::app().addListener("0.0.0.0", 5555);
-        const auto spool = media::storage().start();
-        if (spool != std::filesystem::current_path())
-            drogon::app().setUploadPath((spool / "uploads").string());
-        // 为 300MB 视频预留少量 multipart 边界开销；控制器仍严格限制
-        // 单个视频文件不得超过 300MB。超过内存阈值的请求体由 Drogon
-        // 写入临时文件，避免上传时长期占用同等大小的内存。
-        drogon::app()
-            .setClientMaxBodySize(302ULL * 1024 * 1024)
-            .setClientMaxMemoryBodySize(1024 * 1024);
+        const auto& p = cluster::plan;
+        drogon::app().addListener(p.local.ip, p.local.port);
+        cluster::installLinks();
+        if (p.core || p.media) {
+            const auto spool = media::storage().start();
+            if (spool != std::filesystem::current_path())
+                drogon::app().setUploadPath((spool / "uploads").string());
+            // 为 300MB 视频预留少量 multipart 边界开销；控制器仍严格限制
+            // 单个视频文件不得超过 300MB。超过内存阈值的请求体由 Drogon
+            // 写入临时文件，避免上传时长期占用同等大小的内存。
+            drogon::app()
+                .setClientMaxBodySize(302ULL * 1024 * 1024)
+                .setClientMaxMemoryBodySize(1024 * 1024);
+        }
     }
     catch (const std::exception& e)
     {
@@ -98,33 +104,35 @@ void Logger::initService()
 
     auto& app = drogon::app();
     auto* loop = app.getLoop();
-    // Initialize before accepting traffic, and after the database pool.
-    single_node::chat();
-    single_node::reads();
-    HeartbeatManager::GetInstance();
-    static trantor::EventLoopThread presence("presence");
-    presence.run();
-    presence.getLoop()->runEvery(0.5, [] { HeartbeatManager::flush(); });
-    loop->runEvery(1.0, [] { HeartbeatManager::checkHeartbeatTimeout(); });
-    loop->runEvery(60.0, [] {
-        using namespace single_node;
-        const auto logQueue = [](const char* name, const Workers& q) {
-            LOG_INFO << "[single-node] " << name << " pending=" << q.pending.load()
-                     << " completed=" << q.completed.load() << " slow=" << q.slow.load()
-                     << " failed=" << q.failed.load() << " rejected=" << q.rejected.load();
-        };
-        logQueue("chat", chat());
-        logQueue("reads", reads());
-        LOG_INFO << "[single-node] pings=" << stats.pings.load()
-                 << " expired=" << stats.expired.load() << " busy=" << stats.busy.load()
-                 << " slowClients=" << stats.slowClients.load()
-                 << " presenceRetries=" << stats.presenceRetries.load()
-                 << " slowDbWaits=" << stats.slowDbWaits.load()
-                 << " dbTimeouts=" << stats.dbTimeouts.load()
-                 << " planBatches=" << stats.planBatches.load()
-                 << " giftBatches=" << stats.giftBatches.load();
-    });
+    if (cluster::plan.core) {
+        // Initialize before accepting traffic, and after the database pool.
+        single_node::chat();
+        single_node::reads();
+        HeartbeatManager::GetInstance();
+        static trantor::EventLoopThread presence("presence");
+        presence.run();
+        presence.getLoop()->runEvery(0.5, [] { HeartbeatManager::flush(); });
+        loop->runEvery(1.0, [] { HeartbeatManager::checkHeartbeatTimeout(); });
+        loop->runEvery(60.0, [] {
+            using namespace single_node;
+            const auto logQueue = [](const char* name, const Workers& q) {
+                LOG_INFO << "[single-node] " << name << " pending=" << q.pending.load()
+                         << " completed=" << q.completed.load() << " slow=" << q.slow.load()
+                         << " failed=" << q.failed.load() << " rejected=" << q.rejected.load();
+            };
+            logQueue("chat", chat());
+            logQueue("reads", reads());
+            LOG_INFO << "[single-node] pings=" << stats.pings.load()
+                     << " expired=" << stats.expired.load() << " busy=" << stats.busy.load()
+                     << " slowClients=" << stats.slowClients.load()
+                     << " presenceRetries=" << stats.presenceRetries.load()
+                     << " slowDbWaits=" << stats.slowDbWaits.load()
+                     << " dbTimeouts=" << stats.dbTimeouts.load()
+                     << " planBatches=" << stats.planBatches.load()
+                     << " giftBatches=" << stats.giftBatches.load();
+        });
 
+    }
     drogon::app().registerHandler(
         "/hello",
         [](const drogon::HttpRequestPtr& req,
@@ -135,7 +143,8 @@ void Logger::initService()
         },
         {drogon::Post, drogon::Get});
 
-    std::cout << "Server running at http://127.0.0.1:5555/hello\n";
+    std::cout << "Server listening on " << cluster::plan.local.address() << " core=" << cluster::plan.core
+              << " media=" << cluster::plan.media << " game=" << cluster::plan.game << "\n";
     // Some networking/runtime libraries replace process-wide handlers during
     // initialization. Reinstall immediately before entering the event loop.
     CrashHandler::install(CrashHandler::defaultLogDirectory());
