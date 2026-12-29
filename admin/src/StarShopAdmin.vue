@@ -61,9 +61,35 @@ type ScannedPack = {
   theme: Partial<ThemeConfig>
 }
 
+type EffectRow = {
+  id: string
+  title: string
+  subtitle: string
+  badge: string
+  category: 'epic' | 'funny'
+  price: number
+  status: number
+  sortOrder: number
+  updatedMs: number
+}
+
+const effectEmojis: Record<string, string> = {
+  dragon: '🐉',
+  coins: '💰',
+  butterfly: '🦋',
+  thunder: '⚡',
+  aurora: '❄️',
+  tomato: '🍅',
+  poop: '💩',
+  hammer: '🔨',
+  kiss: '💋',
+}
+
 const emit = defineEmits<{ failed: [e: unknown] }>()
 
+const activeTab = ref<'suites' | 'effects'>('suites')
 const suites = ref<SuiteRow[]>([])
+const effects = ref<EffectRow[]>([])
 const packs = ref<ScannedPack[]>([])
 const packDir = ref('')
 const previews = ref<Record<string, string>>({})
@@ -73,6 +99,18 @@ const saving = ref(false)
 const error = ref('')
 const notice = ref('')
 const editing = ref(false)
+const editingEffect = ref(false)
+const effectForm = ref<EffectRow>({
+  id: '',
+  title: '',
+  subtitle: '',
+  badge: '',
+  category: 'epic',
+  price: 98,
+  status: 1,
+  sortOrder: 100,
+  updatedMs: 0,
+})
 
 const motifOptions = [
   { value: 'oceanBubbles', label: '浅海气泡（波光上升）' },
@@ -203,13 +241,78 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const res = await request<{ suites: SuiteRow[] }>('points', { op: 'catalogList' })
+    const res = await request<{ suites: SuiteRow[]; effects?: EffectRow[] }>('points', {
+      op: 'catalogList',
+    })
     suites.value = res.suites || []
+    if (res.effects) effects.value = res.effects
     void scanPacks(false)
   } catch (e) {
     handleErr(e)
   } finally {
     loading.value = false
+  }
+}
+
+function openEditEffect(row: EffectRow) {
+  error.value = ''
+  notice.value = ''
+  effectForm.value = { ...row }
+  editingEffect.value = true
+}
+
+async function saveEffect() {
+  if (saving.value) return
+  const f = effectForm.value
+  if (!f.title.trim()) {
+    error.value = '请填写特效表情名称'
+    return
+  }
+  if (!Number.isInteger(f.price) || f.price < 1 || f.price > 1000000) {
+    error.value = '星贝价格需为 1 至 1,000,000 的整数'
+    return
+  }
+  saving.value = true
+  error.value = ''
+  try {
+    const res = await request<{ effects: EffectRow[] }>('points', {
+      op: 'effectCatalogSave',
+      effectId: f.id,
+      title: f.title.trim(),
+      subtitle: f.subtitle.trim(),
+      badge: f.badge.trim(),
+      category: f.category,
+      price: f.price,
+      status: f.status,
+      sortOrder: Math.max(0, Math.round(Number(f.sortOrder) || 100)),
+    })
+    effects.value = res.effects || []
+    editingEffect.value = false
+    notice.value = `特效表情「${f.title.trim()}」配置已保存，客户端刷新商城立即生效`
+  } catch (e) {
+    handleErr(e)
+  } finally {
+    saving.value = false
+  }
+}
+
+async function toggleEffectStatus(row: EffectRow) {
+  if (saving.value) return
+  saving.value = true
+  error.value = ''
+  const next = row.status === 1 ? 0 : 1
+  try {
+    const res = await request<{ effects: EffectRow[] }>('points', {
+      op: 'effectCatalogToggle',
+      effectId: row.id,
+      status: next,
+    })
+    effects.value = res.effects || []
+    notice.value = `特效表情「${row.title}」已${next === 1 ? '上架销售' : '下架（已购用户仍可发送）'}`
+  } catch (e) {
+    handleErr(e)
+  } finally {
+    saving.value = false
   }
 }
 
@@ -321,22 +424,78 @@ onMounted(load)
 
 <template>
   <div class="shop-admin">
+    <div class="tab-bar">
+      <button :class="['tab-btn', { active: activeTab === 'suites' }]" @click="activeTab = 'suites'">
+        主题套装（{{ suites.length }}）
+      </button>
+      <button :class="['tab-btn', { active: activeTab === 'effects' }]" @click="activeTab = 'effects'">
+        特效表情（{{ effects.length }}）
+      </button>
+    </div>
+
     <div class="toolbar">
-      <div class="shop-tip">
+      <div class="shop-tip" v-if="activeTab === 'suites'">
         在此新增或编辑的套装将直接写入数据库，<strong>无需重编后端或执行 SQL</strong>，用户刷新星贝商城即可免发版热加载并购买。
       </div>
+      <div class="shop-tip" v-else>
+        管理星贝商城「特效表情」频道的全部 <strong>9 款全屏特效表情</strong>（史诗浪漫 5 枚礼盒 498 星贝 / 恶搞整蛊 4 枚礼盒 288 星贝），支持一键上下架与实时改价，已购用户不受下架影响。
+      </div>
       <div class="actions">
-        <button @click="scanPacks(true)" :disabled="scanning">
+        <button v-if="activeTab === 'suites'" @click="scanPacks(true)" :disabled="scanning">
           {{ scanning ? '扫描中…' : '扫描主题包目录' }}
         </button>
         <button @click="load" :disabled="loading">刷新商品</button>
-        <button class="primary" @click="openCreate" :disabled="saving">+ 手动新建套装</button>
+        <button v-if="activeTab === 'suites'" class="primary" @click="openCreate" :disabled="saving">+ 手动新建套装</button>
       </div>
     </div>
 
     <p v-if="error" role="alert" class="alert">{{ error }}</p>
     <p v-if="notice" role="status" class="ok-msg">{{ notice }}</p>
 
+    <template v-if="activeTab === 'effects'">
+      <div v-if="!effects.length && !loading" class="empty">
+        暂无特效表情记录，请先更新并重启后端服务（启动后会自动建表并初始化 9 款特效表情）
+      </div>
+      <div v-else class="grid">
+        <section v-for="ef in effects" :key="ef.id" class="card" :class="{ offline: ef.status === 0 }">
+          <div class="card-head">
+            <span class="fx-ico">{{ effectEmojis[ef.id] || '✨' }}</span>
+            <div class="title-col">
+              <strong>{{ ef.title }}</strong>
+              <small>{{ ef.subtitle || '暂无标语' }}</small>
+            </div>
+            <span class="pill" :class="ef.status === 1 ? 'on' : 'off'">
+              {{ ef.status === 1 ? '在售' : '已下架' }}
+            </span>
+          </div>
+
+          <div class="meta">
+            <span>单价 <b>{{ ef.price }}</b> 枚星贝</span>
+            <span>分区：{{ ef.category === 'funny' ? '恶搞整蛊' : '史诗浪漫' }}</span>
+            <span>排序 {{ ef.sortOrder }}</span>
+            <span v-if="ef.badge">角标：{{ ef.badge }}</span>
+          </div>
+
+          <div class="wall">
+            标识：<code>{{ ef.id }}</code>
+            <small v-if="ef.updatedMs"> · 更新于 {{ date(ef.updatedMs) }}</small>
+          </div>
+
+          <div class="card-foot">
+            <button @click="openEditEffect(ef)" :disabled="saving">编辑定价/文案</button>
+            <button
+              :class="ef.status === 1 ? 'danger' : 'primary'"
+              @click="toggleEffectStatus(ef)"
+              :disabled="saving"
+            >
+              {{ ef.status === 1 ? '下架' : '一键上架' }}
+            </button>
+          </div>
+        </section>
+      </div>
+    </template>
+
+    <template v-else>
     <!-- 服务器主题包扫描区 -->
     <section class="pack-zone">
       <div class="pack-head">
@@ -543,11 +702,59 @@ onMounted(load)
         </footer>
       </form>
     </div>
+    </template>
+
+    <!-- 特效表情编辑弹窗 -->
+    <div v-if="editingEffect" class="mask center" @click.self="editingEffect = false">
+      <form class="editor" @submit.prevent="saveEffect" role="dialog" aria-modal="true">
+        <h3>编辑特效表情 · {{ effectEmojis[effectForm.id] || '✨' }} {{ effectForm.id }}</h3>
+        <div class="row2">
+          <label>名称<input v-model="effectForm.title" maxlength="20" required /></label>
+          <label>角标文案<input v-model="effectForm.badge" maxlength="12" /></label>
+        </div>
+        <label>一句话标语<input v-model="effectForm.subtitle" maxlength="48" /></label>
+        <div class="row3">
+          <label>单价（星贝）<input v-model.number="effectForm.price" type="number" min="1" max="1000000" required /></label>
+          <label>
+            分区
+            <select v-model="effectForm.category">
+              <option value="epic">史诗浪漫</option>
+              <option value="funny">恶搞整蛊</option>
+            </select>
+          </label>
+          <label>
+            上架状态
+            <select v-model.number="effectForm.status">
+              <option :value="1">在售（商城可见）</option>
+              <option :value="0">暂存下架</option>
+            </select>
+          </label>
+        </div>
+        <label>排序权重（越小越靠前）<input v-model.number="effectForm.sortOrder" type="number" min="0" max="100000" /></label>
+        <p v-if="error" role="alert" class="alert">{{ error }}</p>
+        <footer>
+          <button type="button" @click="editingEffect = false" :disabled="saving">取消</button>
+          <button type="submit" class="primary" :disabled="saving">{{ saving ? '保存中…' : '保存并立即生效' }}</button>
+        </footer>
+      </form>
+    </div>
   </div>
 </template>
 
 <style scoped>
 .shop-admin { display: flex; flex-direction: column; gap: 14px; }
+.tab-bar { display: flex; gap: 8px; }
+.tab-btn {
+  padding: 8px 16px; border-radius: 10px; border: 1px solid var(--border);
+  background: var(--surface, #fff); color: var(--muted); font-size: 13.5px; font-weight: 600; cursor: pointer;
+}
+.tab-btn.active {
+  background: #059669; color: #fff; border-color: #059669;
+}
+.fx-ico {
+  width: 38px; height: 38px; border-radius: 10px; background: #f3f7f5;
+  display: flex; align-items: center; justify-content: center; font-size: 21px; flex-shrink: 0;
+}
 .toolbar {
   display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
   padding: 14px 16px; background: var(--surface, #fff); border: 1px solid var(--border); border-radius: 14px;

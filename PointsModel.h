@@ -31,6 +31,20 @@ inline constexpr int maxSuiteId = 250;
 inline constexpr int defaultSuiteCount = 7;
 inline constexpr int defaultBundlePrices[defaultSuiteCount] = {588,688,628,728,698,658,688};
 inline constexpr int piecePrices[] = {218,168,128,138,108};
+inline constexpr int effectEpicBundlePrice = 498;
+inline constexpr int effectFunnyBundlePrice = 288;
+
+struct StarEffectCatalogModel {
+    string effectId, title, subtitle, badgeLabel, category;
+    int price = 98;
+    int status = 1; // 1 = on sale, 0 = off shelf (existing owners keep sending)
+    int sortOrder = 100;
+    Number updatedMs = 0;
+};
+struct StarEffectOrderModel {
+    string entryId, owner, effectId, bundleGroup, grantedIds;
+    PointEntryModel entry;
+};
 
 struct StarSuiteCatalogModel {
     int suiteId = 0;
@@ -58,16 +72,21 @@ struct VisibleStyle {
 };
 struct Command {
     int suite=0, part=0, catalog=0;
-    string targetGroup;
+    string targetGroup, effectId;
     StarOutfitModel outfit;
     StarSuiteCatalogModel catalogEdit;
+    StarEffectCatalogModel effectEdit;
     string op, actor, admin, owner, target, mode, gift, key, note, filter, before;
     int amount = 0, shares = 1;
 };
 struct Result {
     std::vector<StarOrderModel> orders;
+    std::vector<StarEffectOrderModel> effectOrders;
     std::vector<StarSuiteCatalogModel> catalogSuites;
+    std::vector<StarEffectCatalogModel> catalogEffects;
     std::map<int,int> unlocked, spent;
+    std::vector<string> ownedEffects;
+    std::map<string,int> effectSpentByCategory;
     StarOutfitModel outfit;
     std::vector<VisibleStyle> peers;
     string receipt;

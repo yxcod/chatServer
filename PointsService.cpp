@@ -5,6 +5,7 @@
 #include "ChatManageController.h"
 #include <algorithm>
 #include <memory>
+#include <set>
 
 namespace points {
 namespace {
@@ -28,12 +29,37 @@ Command parse(const Json::Value& q, const string& actor, const string& admin) {
     valid(q.isObject());
     Command c;
     c.actor=actor; c.admin=admin; c.op=field(q,"op");
-    if (c.op=="buyStyle" || c.op=="wearStyle") {
+    if (c.op=="buyStyle" || c.op=="wearStyle" || c.op=="buyEffect") {
         // Bind a confirmation to the session that opened the preview.
         valid(!actor.empty() && admin.empty() && field(q,"account")==actor);
     }
     if (!admin.empty()) {
-        if (c.op=="catalogList" || c.op=="packScan") return c;
+        if (c.op=="catalogList" || c.op=="packScan" || c.op=="effectCatalogList") return c;
+        if (c.op=="effectCatalogToggle") {
+            c.effectEdit.effectId = field(q, "effectId");
+            valid(!c.effectEdit.effectId.empty() && c.effectEdit.effectId.size() <= 32 &&
+                  c.effectEdit.effectId.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") == string::npos);
+            c.effectEdit.status = indexOf(q["status"], 1);
+            return c;
+        }
+        if (c.op=="effectCatalogSave") {
+            auto& m = c.effectEdit;
+            m.effectId = field(q, "effectId");
+            m.title = field(q, "title");
+            m.subtitle = field(q, "subtitle");
+            m.badgeLabel = field(q, "badge");
+            m.category = field(q, "category");
+            if (m.category.empty()) m.category = "epic";
+            m.price = positive(q["price"], 1000000);
+            m.status = q.isMember("status") ? indexOf(q["status"], 1) : 1;
+            m.sortOrder = q.isMember("sortOrder") ? indexOf(q["sortOrder"], 100000) : 100;
+            valid(!m.effectId.empty() && m.effectId.size() <= 32 &&
+                  m.effectId.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") == string::npos);
+            valid(!m.title.empty() && m.title.size() <= 64 &&
+                  m.subtitle.size() <= 128 && m.badgeLabel.size() <= 32 &&
+                  (m.category == "epic" || m.category == "funny"));
+            return c;
+        }
         if (c.op=="packPreview") {
             c.key = field(q, "packId");
             valid(theme_packs::validPackId(c.key));
@@ -117,6 +143,15 @@ Command parse(const Json::Value& q, const string& actor, const string& admin) {
         c.key=field(q,"key");
         valid(c.key.size()==32 && c.key.find_first_not_of("0123456789abcdef")==string::npos);
         c.key="shop:"+c.key;
+        return c;
+    } else if (!actor.empty() && c.op=="buyEffect") {
+        c.effectId=field(q,"effectId");
+        valid(c.effectId.size()>=2 && c.effectId.size()<=32 &&
+              c.effectId.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_:-")==string::npos);
+        c.amount=positive(q["amount"],1000000);
+        c.key=field(q,"key");
+        valid(c.key.size()==32 && c.key.find_first_not_of("0123456789abcdef")==string::npos);
+        c.key="fx:"+c.key;
         return c;
     } else valid(!actor.empty() && (c.op=="list" || c.op=="balance" || c.op=="send" ||
                                   c.op=="detail" || c.op=="claim" || c.op=="return"));
@@ -278,6 +313,27 @@ Json::Value PointsService::handle(const Json::Value& q,const string& actor,const
         }
         return out;
     }
+    auto appendEffectsAdmin = [](Json::Value& target, const std::vector<StarEffectCatalogModel>& effects) {
+        auto& fxList = target["effects"];
+        fxList = Json::Value(Json::arrayValue);
+        for (const auto& ef : effects) {
+            Json::Value item;
+            item["id"] = ef.effectId;
+            item["title"] = ef.title;
+            item["subtitle"] = ef.subtitle;
+            item["badge"] = ef.badgeLabel;
+            item["category"] = ef.category;
+            item["price"] = ef.price;
+            item["status"] = ef.status;
+            item["sortOrder"] = ef.sortOrder;
+            item["updatedMs"] = Json::Int64(ef.updatedMs);
+            fxList.append(item);
+        }
+    };
+    if(c.op=="effectCatalogList" || c.op=="effectCatalogSave" || c.op=="effectCatalogToggle") {
+        appendEffectsAdmin(out, result.catalogEffects);
+        return out;
+    }
     if(c.op=="catalogList" || c.op=="catalogSave" || c.op=="catalogToggle") {
         auto& list = out["suites"];
         list = Json::Value(Json::arrayValue);
@@ -307,9 +363,10 @@ Json::Value PointsService::handle(const Json::Value& q,const string& actor,const
             }
             list.append(item);
         }
+        if (c.op == "catalogList") appendEffectsAdmin(out, result.catalogEffects);
         return out;
     }
-    if(c.op=="shop" || c.op=="buyStyle" || c.op=="wearStyle") {
+    if(c.op=="shop" || c.op=="buyStyle" || c.op=="wearStyle" || c.op=="buyEffect") {
         out["catalog"]=catalogVersion;
         out["balance"]=Json::Int64(result.wallet.balance);
         out["revision"]=Json::Int64(result.outfit.revision);
@@ -378,6 +435,80 @@ Json::Value PointsService::handle(const Json::Value& q,const string& actor,const
             row["at"]=Json::Int64(order.entry.created); row["amount"]=-order.entry.delta;
             row["note"]=order.entry.note; row["after"]=Json::Int64(order.entry.after);
             rows.append(row);
+        }
+
+        // Effect emoji catalog, bundles, owned IDs & orders (100% additive for newer clients).
+        std::set<string> ownedFx(result.ownedEffects.begin(), result.ownedEffects.end());
+        auto& ownedFxJson = out["ownedEffects"];
+        ownedFxJson = Json::Value(Json::arrayValue);
+        for (const auto& id : result.ownedEffects) ownedFxJson.append(id);
+
+        auto& fxList = out["effects"];
+        fxList = Json::Value(Json::arrayValue);
+        for (const auto& ef : result.catalogEffects) {
+            const bool owned = ownedFx.count(ef.effectId) > 0;
+            if (ef.status == 0 && !owned) continue;
+            Json::Value item;
+            item["id"] = ef.effectId;
+            item["title"] = ef.title;
+            item["subtitle"] = ef.subtitle;
+            item["badge"] = ef.badgeLabel;
+            item["category"] = ef.category;
+            item["price"] = ef.price;
+            item["status"] = ef.status;
+            item["sortOrder"] = ef.sortOrder;
+            item["owned"] = owned;
+            fxList.append(item);
+        }
+
+        auto& fxBundles = out["effectBundles"];
+        fxBundles = Json::Value(Json::arrayValue);
+        struct BundleDef { const char* group; const char* title; int price; };
+        static const BundleDef bdefs[2] = {
+            {"epic",  u8"史诗浪漫 5 枚礼盒", effectEpicBundlePrice},
+            {"funny", u8"恶搞整蛊 4 枚礼盒", effectFunnyBundlePrice},
+        };
+        for (const auto& b : bdefs) {
+            int totalCount = 0, ownedCount = 0, regularSum = 0, missingSum = 0;
+            for (const auto& ef : result.catalogEffects) {
+                if (ef.category != b.group || ef.status != 1) continue;
+                ++totalCount;
+                regularSum += ef.price;
+                if (ownedFx.count(ef.effectId)) ++ownedCount;
+                else missingSum += ef.price;
+            }
+            if (totalCount == 0) continue;
+            const auto spIt = result.effectSpentByCategory.find(b.group);
+            const int spent = spIt == result.effectSpentByCategory.end() ? 0 : spIt->second;
+            const int rem = (std::max)(1, b.price - spent);
+            const int due = ownedCount >= totalCount ? 0 : (std::min)(missingSum, rem);
+            Json::Value bj;
+            bj["id"] = string("bundle:") + b.group;
+            bj["group"] = b.group;
+            bj["title"] = b.title;
+            bj["price"] = b.price;
+            bj["regularPrice"] = regularSum;
+            bj["spent"] = spent;
+            bj["due"] = due;
+            bj["ownedCount"] = ownedCount;
+            bj["totalCount"] = totalCount;
+            fxBundles.append(bj);
+        }
+
+        auto& fxOrders = out["effectOrders"];
+        fxOrders = Json::Value(Json::arrayValue);
+        for (const auto& order : result.effectOrders) {
+            Json::Value row;
+            row["id"] = order.entryId;
+            row["kind"] = "effect";
+            row["effectId"] = order.effectId;
+            row["bundleGroup"] = order.bundleGroup;
+            row["grantedIds"] = order.grantedIds;
+            row["at"] = Json::Int64(order.entry.created);
+            row["amount"] = -order.entry.delta;
+            row["note"] = order.entry.note;
+            row["after"] = Json::Int64(order.entry.after);
+            fxOrders.append(row);
         }
         return out;
     }

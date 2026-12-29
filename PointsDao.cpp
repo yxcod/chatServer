@@ -5,7 +5,9 @@
 #include <jdbc/cppconn/prepared_statement.h>
 #include <jdbc/cppconn/resultset.h>
 #include <algorithm>
+#include <atomic>
 #include <random>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <charconv>
@@ -405,6 +407,253 @@ void saveCatalogSuite(Db& db, const Command& c, Result& out) {
     out.catalogSuites = loadCatalog(db);
 }
 
+std::vector<StarEffectCatalogModel> builtinEffects() {
+    static const struct Seed {
+        const char* id; const char* title; const char* subtitle;
+        const char* badge; const char* cat; int price; int sort;
+    } seeds[] = {
+        {"dragon",    u8"金龙腾云",     u8"鎏金神龙 · 盘空贺喜",     u8"传说限定", "epic",  168, 10},
+        {"coins",     u8"暴富金币雨",   u8"星贝满仓 · 财源滚滚",     u8"人气爆款", "epic",  128, 20},
+        {"butterfly", u8"蝶梦花舞",     u8"琉璃彩蝶 · 星纱翩跹",     u8"浪漫唯美", "epic",  128, 30},
+        {"thunder",   u8"雷霆一击",     u8"量子惊雷 · 碎屏炸场",     u8"科幻高能", "epic",  118, 40},
+        {"aurora",    u8"极光初雪",     u8"极夜流光 · 漫雪温柔",     u8"治愈清冷", "epic",   98, 50},
+        {"tomato",    u8"满屏烂番茄",   u8"吐槽必杀 · 糊你一脸",     u8"恶搞整蛊", "funny",  88, 60},
+        {"poop",      u8"黄金便便雨",   u8"尊贵空投 · 友谊考验",     u8"沙雕整蛊", "funny",  88, 70},
+        {"hammer",    u8"千吨大锤暴击", u8"已读不回 · 物理唤醒",     u8"催命神器", "funny",  98, 80},
+        {"kiss",      u8"狂风大红唇",   u8"MUA爆全屏 · 强制贴贴",    u8"社死恶搞", "funny",  98, 90},
+    };
+    std::vector<StarEffectCatalogModel> rows;
+    for (const auto& s : seeds) {
+        StarEffectCatalogModel m;
+        m.effectId = s.id;
+        m.title = s.title;
+        m.subtitle = s.subtitle;
+        m.badgeLabel = s.badge;
+        m.category = s.cat;
+        m.price = s.price;
+        m.status = 1;
+        m.sortOrder = s.sort;
+        rows.push_back(std::move(m));
+    }
+    return rows;
+}
+
+void ensureEffectTables(Db& db) {
+    static std::atomic<bool> initialized{false};
+    if (initialized.load(std::memory_order_acquire)) return;
+    try {
+        write(db,
+            "CREATE TABLE IF NOT EXISTS star_effect_catalog ("
+            "effect_id VARCHAR(32) PRIMARY KEY,"
+            "title VARCHAR(64) NOT NULL,"
+            "subtitle VARCHAR(128) NOT NULL DEFAULT '',"
+            "badge_label VARCHAR(32) NOT NULL DEFAULT '',"
+            "category VARCHAR(16) NOT NULL DEFAULT 'epic',"
+            "price INT UNSIGNED NOT NULL,"
+            "status TINYINT UNSIGNED NOT NULL DEFAULT 1,"
+            "sort_order INT NOT NULL DEFAULT 100,"
+            "updated_ms BIGINT NOT NULL DEFAULT 0,"
+            "CONSTRAINT chk_star_effect_price CHECK (price BETWEEN 1 AND 1000000),"
+            "CONSTRAINT chk_star_effect_status CHECK (status IN (0, 1))"
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4", {});
+        write(db,
+            "CREATE TABLE IF NOT EXISTS star_effect_order ("
+            "entry_id BIGINT UNSIGNED PRIMARY KEY,"
+            "owner_id INT NOT NULL,"
+            "effect_id VARCHAR(32) NOT NULL,"
+            "bundle_group VARCHAR(16) NOT NULL DEFAULT '',"
+            "granted_ids VARCHAR(255) NOT NULL,"
+            "KEY idx_star_effect_order_owner (owner_id, entry_id)"
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4", {});
+        for (const auto& m : builtinEffects()) {
+            write(db,
+                "INSERT IGNORE INTO star_effect_catalog "
+                "(effect_id,title,subtitle,badge_label,category,price,status,sort_order,updated_ms) "
+                "VALUES(?,?,?,?,?,?,?,?,0)",
+                {m.effectId, m.title, m.subtitle, m.badgeLabel, m.category,
+                 to_string(m.price), to_string(m.status), to_string(m.sortOrder)});
+        }
+        initialized.store(true, std::memory_order_release);
+    } catch (...) {
+        // Fallback silently if DB account lacks DDL privilege; tables may already be migrated via SQL.
+    }
+}
+
+std::vector<StarEffectCatalogModel> loadEffectCatalog(Db& db) {
+    std::vector<StarEffectCatalogModel> rows;
+    try {
+        read(db,
+            "SELECT effect_id,title,subtitle,badge_label,category,price,status,sort_order,updated_ms "
+            "FROM star_effect_catalog ORDER BY sort_order ASC, effect_id ASC",
+            {}, [&](Row& r) {
+            StarEffectCatalogModel m;
+            m.effectId = col(r, 1);
+            m.title = col(r, 2);
+            m.subtitle = col(r, 3);
+            m.badgeLabel = col(r, 4);
+            m.category = col(r, 5);
+            m.price = r.getInt(6);
+            m.status = r.getInt(7);
+            m.sortOrder = r.getInt(8);
+            m.updatedMs = r.getInt64(9);
+            if (!m.effectId.empty() && m.price > 0) rows.push_back(std::move(m));
+        });
+    } catch (...) {
+        return builtinEffects();
+    }
+    return rows.empty() ? builtinEffects() : rows;
+}
+
+const StarEffectCatalogModel* findEffect(const std::vector<StarEffectCatalogModel>& rows, const string& id) {
+    for (const auto& e : rows) if (e.effectId == id) return &e;
+    return nullptr;
+}
+
+void saveEffectCatalog(Db& db, const Command& c, Result& out) {
+    check(!c.admin.empty(), 403);
+    const auto now = clockMs(db);
+    const auto& m = c.effectEdit;
+    check(!m.effectId.empty(), 400);
+    if (c.op == "effectCatalogToggle") {
+        check(m.status == 0 || m.status == 1, 400);
+        const int updated = write(db,
+            "UPDATE star_effect_catalog SET status=?, updated_ms=? WHERE effect_id=?",
+            {to_string(m.status), to_string(now), m.effectId});
+        check(updated == 1, 404);
+        write(db, "INSERT INTO admin_event(at_ms,kind,actor,account,reason) VALUES(?,?,?,?,?)",
+            {to_string(now), "effectToggle", c.admin, "",
+             string("effect:") + m.effectId + (m.status == 1 ? u8" 上架" : u8" 下架")});
+        out.catalogEffects = loadEffectCatalog(db);
+        return;
+    }
+    write(db,
+        "INSERT INTO star_effect_catalog "
+        "(effect_id,title,subtitle,badge_label,category,price,status,sort_order,updated_ms) "
+        "VALUES(?,?,?,?,?,?,?,?,?) "
+        "ON DUPLICATE KEY UPDATE "
+        "title=VALUES(title),subtitle=VALUES(subtitle),badge_label=VALUES(badge_label),"
+        "category=VALUES(category),price=VALUES(price),status=VALUES(status),"
+        "sort_order=VALUES(sort_order),updated_ms=VALUES(updated_ms)",
+        {m.effectId, m.title, m.subtitle, m.badgeLabel, m.category,
+         to_string(m.price), to_string(m.status), to_string(m.sortOrder), to_string(now)});
+    write(db, "INSERT INTO admin_event(at_ms,kind,actor,account,reason) VALUES(?,?,?,?,?)",
+        {to_string(now), "effectSave", c.admin, "",
+         string("effect:") + m.effectId + " " + m.title + " " + to_string(m.price)});
+    out.catalogEffects = loadEffectCatalog(db);
+}
+
+void loadEffectInventory(Db& db, Result& out) {
+    out.catalogEffects = loadEffectCatalog(db);
+    out.effectOrders.clear();
+    out.ownedEffects.clear();
+    out.effectSpentByCategory.clear();
+    const auto& owner = out.wallet.owner;
+    std::set<string> ownedSet;
+    try {
+        read(db,
+            "SELECT o.entry_id,o.effect_id,o.bundle_group,o.granted_ids,"
+            "e.delta,e.balance_after,e.request_key,e.note,e.created_ms,e.owner_id,e.kind "
+            "FROM star_effect_order o JOIN point_entry e ON e.id=o.entry_id "
+            "WHERE o.owner_id=? ORDER BY o.entry_id DESC",
+            {owner}, [&](Row& r) {
+            StarEffectOrderModel o;
+            o.owner = owner;
+            o.entryId = col(r, 1);
+            o.effectId = col(r, 2);
+            o.bundleGroup = col(r, 3);
+            o.grantedIds = col(r, 4);
+            auto& e = o.entry;
+            e.id = o.entryId;
+            e.delta = r.getInt(5);
+            e.after = r.getInt64(6);
+            e.key = col(r, 7);
+            e.note = col(r, 8);
+            e.created = r.getInt64(9);
+            e.owner = col(r, 10);
+            e.kind = col(r, 11);
+            check(e.owner == owner && e.kind == "deduct" && e.key.rfind("fx:", 0) == 0 &&
+                  e.delta < 0 && e.delta >= -1000000, 500);
+            string cat = o.bundleGroup;
+            std::stringstream ss(o.grantedIds);
+            string tok;
+            while (std::getline(ss, tok, ',')) {
+                if (tok.empty()) continue;
+                ownedSet.insert(tok);
+                if (cat.empty()) {
+                    if (const auto* item = findEffect(out.catalogEffects, tok)) cat = item->category;
+                }
+            }
+            if (!cat.empty()) out.effectSpentByCategory[cat] += (-e.delta);
+            out.effectOrders.push_back(std::move(o));
+        });
+    } catch (...) {
+        // Older DB without star_effect_order yet.
+    }
+    out.ownedEffects.assign(ownedSet.begin(), ownedSet.end());
+}
+
+void buyEffect(Db& db, const Command& c, Result& out) {
+    // Idempotent replay check
+    for (const auto& o : out.effectOrders) {
+        if (o.entry.key != c.key) continue;
+        check(o.effectId == c.effectId && -o.entry.delta == c.amount, 409);
+        out.receipt = o.entryId;
+        return;
+    }
+    std::set<string> ownedSet(out.ownedEffects.begin(), out.ownedEffects.end());
+    int cost = 0;
+    string bundleGroup;
+    string grantedCsv;
+    string note;
+
+    if (c.effectId == "bundle:epic" || c.effectId == "bundle:funny") {
+        bundleGroup = (c.effectId == "bundle:epic") ? "epic" : "funny";
+        const int bundlePrice = (bundleGroup == "epic") ? effectEpicBundlePrice : effectFunnyBundlePrice;
+        int missingSum = 0;
+        std::vector<string> toGrant;
+        for (const auto& item : out.catalogEffects) {
+            if (item.category != bundleGroup || item.status != 1) continue;
+            if (ownedSet.count(item.effectId)) continue;
+            toGrant.push_back(item.effectId);
+            missingSum += item.price;
+        }
+        check(!toGrant.empty() && missingSum > 0, 409);
+        const int spent = out.effectSpentByCategory[bundleGroup];
+        const int remainingBundle = (std::max)(1, bundlePrice - spent);
+        cost = (std::min)(missingSum, remainingBundle);
+        check(cost > 0 && cost == c.amount, 409);
+        for (size_t i = 0; i < toGrant.size(); ++i) {
+            if (i > 0) grantedCsv += ",";
+            grantedCsv += toGrant[i];
+        }
+        note = (bundleGroup == "epic")
+            ? u8"特效表情 · 史诗浪漫礼盒"
+            : u8"特效表情 · 恶搞整蛊礼盒";
+    } else {
+        const auto* item = findEffect(out.catalogEffects, c.effectId);
+        check(item != nullptr && item->status == 1, 409);
+        check(!ownedSet.count(item->effectId), 409);
+        cost = item->price;
+        check(cost > 0 && cost == c.amount, 409);
+        grantedCsv = item->effectId;
+        note = string(u8"特效表情 · ") + item->title;
+    }
+
+    post(db, out.wallet.owner, "deduct", -cost, "", c.key, note, clockMs(db));
+    auto id = one(db, "SELECT LAST_INSERT_ID()");
+    check(write(db,
+        "INSERT INTO star_effect_order(entry_id,owner_id,effect_id,bundle_group,granted_ids) "
+        "VALUES(?,?,?,?,?)",
+        {id, out.wallet.owner, c.effectId, bundleGroup, grantedCsv}) == 1, 500);
+    out.receipt = id;
+    out.orders.clear();
+    out.unlocked.clear();
+    out.spent.clear();
+    loadShop(db, out);
+    loadEffectInventory(db, out);
+    check(!out.effectOrders.empty() && out.effectOrders.front().entryId == id, 500);
+}
+
 // Same lock order as gifts and admin adjustments: account, then wallet.
 // A purchase row and its ledger entry together represent a permanent grant.
 void loadShop(Db& db, Result& out) {
@@ -574,11 +823,26 @@ void act(Db& db, const Command& c, Result& out) {
 Result PointsDao::execute(const Command& c) {
     auto conn=DatabaseConnectionPool::instance().acquire();
     auto& db=*conn;
+    const bool touchesEffects =
+        (c.op=="shop" || c.op=="buyStyle" || c.op=="wearStyle" || c.op=="buyEffect" ||
+         c.op=="catalogList" || c.op=="effectCatalogList" ||
+         c.op=="effectCatalogSave" || c.op=="effectCatalogToggle");
+    if (touchesEffects) ensureEffectTables(db);
     db.setAutoCommit(false);
     Result out;
     if (c.op=="catalogList" || c.op=="catalogSave" || c.op=="catalogToggle") {
-        if (c.op=="catalogList") out.catalogSuites = loadCatalog(db);
-        else saveCatalogSuite(db, c, out);
+        if (c.op=="catalogList") {
+            out.catalogSuites = loadCatalog(db);
+            out.catalogEffects = loadEffectCatalog(db);
+        } else {
+            saveCatalogSuite(db, c, out);
+        }
+        db.commit();
+        return out;
+    }
+    if (c.op=="effectCatalogList" || c.op=="effectCatalogSave" || c.op=="effectCatalogToggle") {
+        if (c.op=="effectCatalogList") out.catalogEffects = loadEffectCatalog(db);
+        else saveEffectCatalog(db, c, out);
         db.commit();
         return out;
     }
@@ -587,10 +851,12 @@ Result PointsDao::execute(const Command& c) {
     const auto& owner=out.wallet.owner;
     if (c.op=="list" || c.op=="balance") history(db,c,out);
     else if (c.op=="peerStyles") peerStyles(db,c,out);
-    else if (c.op=="shop" || c.op=="buyStyle" || c.op=="wearStyle") {
+    else if (c.op=="shop" || c.op=="buyStyle" || c.op=="wearStyle" || c.op=="buyEffect") {
         loadShop(db,out);
+        loadEffectInventory(db,out);
         if(c.op=="buyStyle") buy(db,c,out);
         if(c.op=="wearStyle") wear(db,c,out);
+        if(c.op=="buyEffect") buyEffect(db,c,out);
     }
     else if (c.op=="send" || c.op=="grant" || c.op=="deduct") {
         const int delta=c.op=="grant"?c.amount:-c.amount;
