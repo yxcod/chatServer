@@ -1,4 +1,5 @@
 #pragma once
+#include "HunterModel.h"
 #include <string>
 #include <array>
 #include <map>
@@ -71,6 +72,7 @@ struct VisibleStyle {
     int palette=0, wallpaper=0, bubble=0, frame=0, tap=0;
 };
 struct Command {
+    HunterCommand hunter;
     int suite=0, part=0, catalog=0;
     string targetGroup, effectId;
     StarOutfitModel outfit;
@@ -80,6 +82,7 @@ struct Command {
     int amount = 0, shares = 1;
 };
 struct Result {
+    HunterResult hunter;
     std::vector<StarOrderModel> orders;
     std::vector<StarEffectOrderModel> effectOrders;
     std::vector<StarSuiteCatalogModel> catalogSuites;

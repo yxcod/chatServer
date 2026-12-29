@@ -39,7 +39,7 @@ db "$schema" < sql/system_notice.sql
 db "$schema" -e "ALTER TABLE groupMember ADD quitTime BIGINT"
 db "$schema" < sql/star_shop.sql
 db "$schema" < sql/star_shop.sql
-cp GroupMemberDao.* GroupMemberModel.h SystemNotice* AccountDeletionDao.* PointsDao.* PointsService.* PointsModel.h AccessPolicy.h "$tmp"
+cp GroupMemberDao.* GroupMemberModel.h SystemNotice* AccountDeletionDao.* PointsDao.* PointsService.* PointsModel.h HunterModel.h HunterDao.inl HunterService.inl AccessPolicy.h "$tmp"
 cat > "$tmp/DatabaseConnectionPool.h" <<'CPP'
 #pragma once
 #include <jdbc/mysql_driver.h>

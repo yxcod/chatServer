@@ -348,6 +348,9 @@
     <ClInclude Include="JwtTokenUtil.h" />
     <ClInclude Include="Logger.h" />
     <ClInclude Include="AdminModel.h" />
+    <ClInclude Include="HunterModel.h" />
+    <ClInclude Include="HunterDao.inl" />
+    <ClInclude Include="HunterService.inl" />
     <ClInclude Include="PointsModel.h" />
     <ClInclude Include="SystemNoticeModel.h" />
     <ClInclude Include="PasswordRecovery.h" />

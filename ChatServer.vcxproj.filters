@@ -46,6 +46,9 @@
     <ClInclude Include="AdminModel.h">
       <Filter>源文件</Filter>
     </ClInclude>
+    <ClInclude Include="HunterModel.h" />
+    <ClInclude Include="HunterDao.inl" />
+    <ClInclude Include="HunterService.inl" />
     <ClInclude Include="PointsModel.h">
       <Filter>源文件</Filter>
     </ClInclude>

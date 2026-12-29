@@ -26,10 +26,12 @@ int indexOf(const Json::Value& v,int maxValue) {
           v.isInt() && v.asInt()>=0 && v.asInt()<=maxValue);
     return v.asInt();
 }
+#include "HunterService.inl"
 Command parse(const Json::Value& q, const string& actor, const string& admin) {
     valid(q.isObject());
     Command c;
     c.actor=actor; c.admin=admin; c.op=field(q,"op");
+    if(c.op=="hunter") { parseHunter(q,c); return c; }
     if (c.op=="buyStyle" || c.op=="wearStyle" || c.op=="buyEffect") {
         // Bind a confirmation to the session that opened the preview.
         valid(!actor.empty() && admin.empty() && field(q,"account")==actor);
@@ -395,6 +397,7 @@ Json::Value PointsService::handle(const Json::Value& q,const string& actor,const
         return out;
     }
     auto result=PointsDao::execute(c);
+    if(c.op=="hunter") return hunterReply(result);
     ChatWSServer::notifySystemNotices(result.noticeAccounts);
     Json::Value out;
     out["code"]=100;

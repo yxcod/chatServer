@@ -1,0 +1,37 @@
+#pragma once
+#include <string>
+#include <array>
+#include <cstdint>
+#include <vector>
+namespace points {
+struct HunterPlayerModel {
+    std::string owner, talents = "000000000";
+    int rev=0, level=1, gold=0, xp=0, chips=0, hero=0, route=0, stage=1, cleared=0;
+    std::array<int,3> progress{};
+    int wins=0, runs=0, high=0;
+    std::int64_t started=0, played=0;
+};
+struct HunterOrderModel {
+    std::string owner, entry;
+    int sku=0;
+};
+struct HunterRank {
+    std::string name;
+    int hero=0, level=0, cleared=0, high=0, wins=0;
+    bool self=false;
+    std::int64_t played=0;
+};
+struct HunterCommand {
+    std::string action;
+    int rev=0, value=0, seconds=0, kills=0, progress=0, elites=0;
+    std::array<int,6> drops{};
+};
+struct HunterResult {
+    HunterPlayerModel player;
+    std::vector<HunterOrderModel> orders;
+    std::vector<HunterRank> ranks;
+    int earnedGold=0, earnedXp=0, earnedChips=0, score=0;
+};
+inline constexpr int hunterPrices[]={0,288,388,98};
+inline constexpr const char* hunterItems[]={"",u8"流光",u8"铁壁",u8"星环尾迹"};
+}
