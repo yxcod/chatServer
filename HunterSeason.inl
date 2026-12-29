@@ -118,6 +118,22 @@ void action(Db& db,Value& s,HunterPlayerModel& p,const string& a,int v,int chapt
     check(p.gold<2000000000 && p.chips<2000000000,409);
     s["parts"]=parts;
 }
+// A single timed ticket funds the companion and the ordinary loot together.
+void feed(Value& s,int stage,const HunterCommand& cmd,bool won){
+    const bool campaign=!s["mode"].asInt();
+    const bool unlocked=campaign && won && stage==1 && !s["pet"].asInt();
+    s["hatched"]=unlocked;
+    if(unlocked)s["pet"]=1;
+    const int earned=cmd.elites+(won?2+s["tier"].asInt():0)
+        +(std::min)(4,(std::min)(cmd.seconds/60,cmd.kills/25));
+    const int food=s["food"].asInt();
+    check(food>=0 && food<2000000000,409);
+    s["food"]=food+earned;s["fed"]=earned;
+    if(campaign && won){
+        auto& best=s["times"][key(stage,s["tier"].asInt())];
+        if(!best.asInt() || cmd.seconds<best.asInt())best=cmd.seconds;
+    }
+}
 void settle(Db& db,Value& s,HunterResult& h,const HunterCommand& cmd,const Value& stage,Number now){
     auto& p=h.player;
     int tier=s["tier"].asInt(),mode=s["mode"].asInt();

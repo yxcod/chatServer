@@ -73,6 +73,8 @@ void hunter(Db& db,const Command& c,Result& out) {
     }
     const auto now=clockMs(db);
     auto s=season?season8::load(db,h,now):Json::Value();
+    const bool companion=season && data["companion"].asInt()==1;
+    if(companion && p.cleared>=1 && !s["pet"].asInt())s["pet"]=1;
     if(season && p.cleared>=3)h.orders.push_back({id,"",5});
     const int mode=season?s["mode"].asInt():0;
     const int tier=season?s["tier"].asInt():0;
@@ -165,6 +167,11 @@ void hunter(Db& db,const Command& c,Result& out) {
             if(season){
                 check(!tier || s["best"][season8::key(p.stage,tier-1)].asInt()==100,412);
                 check(!mode || (p.stage==1 && !tier),412);
+                if(companion && !mode && s["best"][season8::key(p.stage,tier)].asInt()!=100){
+                    int forge=0;
+                    for(const auto& e:s["bag"])if(e["on"].asBool())forge+=e["plus"].asInt();
+                    check(forge>=data["stages"][p.stage-1]["forge"].asInt(),412);
+                }
                 s["ticket"]=one(db,"SELECT HEX(RANDOM_BYTES(16))");
                 s["release"]=version;s["seed"]=s["day"];s["last"]="";
             }
@@ -177,19 +184,23 @@ void hunter(Db& db,const Command& c,Result& out) {
             check(p.started>0 && now>=p.started && now-p.started<=7200000 &&
                   t>=0 && t<=7200 && t*1000LL<=now-p.started+1200 && k>=0 && k<=(season?(std::min)(mode==2?30000:120000/pace,killLimit*(mode==2?5:tier+3)/3):(std::min)(62000/pace,killLimit)),412);
             const bool won=cmd.progress==100;
+            const int duration=companion && !mode?data["stages"][p.stage-1]["duration"].asInt():180;
+            const auto reached=[&](int base){return t>=(base*duration+179)/180;};
             // The client reports whole seconds, so allow the rounding interval.
             if(mode==1)check(t<=181 && cmd.progress==(t>=180?100:80*t/180),412);
             else if(mode==2)check(cmd.progress==(std::min)(80,80*t/180),412);
-            else check(t<180 ? (cmd.progress>=80*t/180 && cmd.progress<=80*(t+1)/180)
+            else check(t<duration ? (cmd.progress>=80*t/duration && cmd.progress<=80*(t+1)/duration)
                         : (cmd.progress>=80 && cmd.progress<=100),412);
-            check(!won || (k>=(season?15:1) && t>=(mode?180:(season?183:181))),412);
+            check(!won || (k>=(season?15:1) && t>=(mode?180:duration+(season?3:1))),412);
+            if(companion && !mode && won && data["stages"][p.stage-1]["mechanic"].asInt()==10)
+                check(t<=duration+75,412);
             // Rewards are bounded by the actual wave schedule in run_mods.gd.
-            const int available[]={int(t>=11)+int(t>=54),int(t>=54)+int(t>=73)+int(t>=120),
-                                   int(t>=120)+int(t>=168),int(t>=168),int(t>=73),
-                                   int(t>=30)+int(t>=101)+int(t>=147)};
+            const int available[]={int(reached(11))+int(reached(54)),int(reached(54))+int(reached(73))+int(reached(120)),
+                                   int(reached(120))+int(reached(168)),int(reached(168)),int(reached(73)),
+                                   int(reached(30))+int(reached(101))+int(reached(147))};
             static constexpr int coins[]={14,19,32,60,24,39};
             const int elites=cmd.elites;
-            check(elites<=int(t>=48)+int(t>=95)+int(t>=153) && k>=elites+int(won),412);
+            check(elites<=int(reached(48))+int(reached(95))+int(reached(153)) && k>=elites+int(won),412);
             const int reward=live?data["stages"][p.stage-1]["bonus"].asInt():300;
             h.earnedGold=(k+2)/3+18*elites+(won?reward:0);
             for(int i=0;i<6;++i) {
@@ -199,6 +210,7 @@ void hunter(Db& db,const Command& c,Result& out) {
             h.earnedXp=(k+10*elites)*(p.level>=5?12:11)/10+(won?100:0);
             h.earnedChips=2*elites+cmd.drops[2]+2*cmd.drops[3]+cmd.drops[5]+(won?4:0);
             h.score=(k*100+cmd.progress*50+(won?2000:0))*p.stage;
+            if(companion)season8::feed(s,p.stage,cmd,won);
             if(season)season8::settle(db,s,h,cmd,data["stages"][p.stage-1],now);
             check(p.gold<2000000000 && p.xp<2000000000 && p.chips<2000000000 && p.runs<2000000000,409);
             p.gold+=h.earnedGold; p.xp+=h.earnedXp; p.chips+=h.earnedChips;
@@ -210,6 +222,12 @@ void hunter(Db& db,const Command& c,Result& out) {
             }
             if(season && won && p.stage==3 && !owns(5))h.orders.push_back({id,"",5});
             ++p.runs; p.played=now;
+        } else if(companion && a=="pet"){
+            const int level=s["pet"].asInt();
+            check(level>=1 && level<20 && v==level,412);
+            const int food=2+level,gold=100+75*level;
+            check(s["food"].asInt()>=food && p.gold>=gold,412);
+            p.gold-=gold;s["food"]=s["food"].asInt()-food;s["pet"]=level+1;
         } else if(season && a=="wear"){
             check(v>=3 && v<=products && owns(v) && data["goods"][v-1]["kind"]=="trail",412);
             auto slot=data["goods"][v-1].get("slot","trail").asString();

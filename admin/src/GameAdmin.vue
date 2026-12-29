@@ -13,7 +13,7 @@ const channels=ref<Channel[]>([]), game=ref(''), busy=ref(false), info=ref<Repor
 const tab=ref('packs'), draft=ref<Pack>(), data=ref<Record<string,any>>({}), tip=ref('')
 const titles:Record<string,string>={packs:'资源发布',heroes:'角色与技能',stages:'关卡与首领',enemies:'敌人',goods:'星贝商城',events:'活动',players:'玩家榜',mail:'运营邮件',history:'发布记录'}
 const fields:Record<string,string[]>={heroes:['health','attack','rate'],enemies:['health','speed','damage'],goods:['price','active'],stages:['difficulty','pace','bonus','barrage','reinforce','mechanic','slot','waves','picks','gates'],events:['name','start','end','active']}
-const captions:Record<string,string>={health:'生命 %',attack:'攻击 %',rate:'攻速 %',speed:'移速 %',damage:'伤害 %',price:'价格 · 星贝',active:'启用',mechanic:'机制编号 1–7',slot:'首件槽位 0–6',difficulty:'难度 %',pace:'出怪间隔 %',bonus:'通关金币',barrage:'弹幕数',reinforce:'援军编号',waves:'四阶段敌人编号',picks:'奖励时间（秒）',gates:'补给时间（秒）',name:'活动标题',start:'开始时间',end:'结束时间'}
+const captions:Record<string,string>={health:'生命 %',attack:'攻击 %',rate:'攻速 %',speed:'移速 %',damage:'伤害 %',price:'价格 · 星贝',active:'启用',mechanic:'机制编号（星伴版 1–10）',slot:'首件槽位 0–6',difficulty:'难度 %',pace:'出怪间隔 %',bonus:'通关金币',barrage:'弹幕数',reinforce:'援军编号',waves:'四阶段敌人编号',picks:'奖励时间（秒）',gates:'补给时间（秒）',name:'活动标题',start:'开始时间',end:'结束时间'}
 const skills:Record<string,string>={seek:'追踪弹',burst:'散射',clone:'镜像秒数',freeze:'减速秒数',heal:'恢复百分比',shield:'护盾时长（0.1 秒）'}
 const tabs=computed(()=>game.value==='bug_hunter'?Object.keys(titles):['packs','history'])
 const preview=computed(()=>!!draft.value && !draft.value.revision)
@@ -157,13 +157,13 @@ defineExpose({load})
       </table>
     </article>
     <template v-else>
-      <p v-if="tab==='stages' && draft">机制按加速、热量、磁暴、残影、废料、氧气、矩阵编号 1–7。槽位按键盘、主机、鼠标、显卡、耳机、显示器、随机编号 0–6。出怪间隔可设为 50–100%，数值越小出怪越快。援军填 0 表示关闭。时间数组依次输入 3 次奖励和 8 次补给的秒数，同类至少间隔 8 秒，最晚为 168 秒。</p>
+      <p v-if="tab==='stages' && draft">机制按加速、热量、磁暴、残影、废料、氧气、矩阵编号 1–7。星伴远征还支持 8 跃迁、9 终端、10 崩塌。槽位按键盘、主机、鼠标、显卡、耳机、显示器、随机编号 0–6。出怪间隔可设为 50–100%，数值越小出怪越快。援军填 0 表示关闭。时间数组依次输入 3 次奖励和 8 次补给的秒数，同类至少间隔 8 秒，最晚为 168 秒。</p>
       <p v-if="tab==='goods' && draft">商品下架后保留已购权益。价格须为 1 至 1,000,000 的整数。</p>
       <p v-if="!data[tab]?.length">{{draft?'此版本暂无内容':'请先在资源发布中选择预览'}}</p>
       <div class="editors">
       <article v-for="(r,i) in data[tab]" :key="tab+String(i)">
         <h3><i v-if="r.tint" :style="{backgroundColor:'#'+r.tint}" />{{r.id??i}} · {{r.name}} {{r.skill||r.boss||''}}</h3>
-        <p v-if="r.mechanic">机制 {{r.mechanic}} · {{['加速带','热量','磁暴','残影','废料','氧气','矩阵'][r.mechanic-1]}}</p>
+        <p v-if="r.mechanic">机制 {{r.mechanic}} · {{['加速带','热量','磁暴','残影','废料','氧气','矩阵','跃迁','终端','崩塌'][r.mechanic-1]}}<span v-if="r.duration"> · 首领 {{r.duration}} 秒 · 强化 +{{r.forge}} · 门与奖励时间按 180 秒基准等比延长</span></p>
         <p v-else-if="r.desc">{{r.desc}}</p>
         <p v-if="r.material">掉落 {{r.material}} · {{['键盘','主机','鼠标','显卡','耳机','显示器','全槽随机'][r.slot]}} · 调试 / 超频 / 崩坏</p>
         <p v-if="tab==='goods' && data.season===8 && r.id===5">第三章通关解锁，不参与出售</p>

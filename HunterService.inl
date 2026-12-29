@@ -26,7 +26,7 @@ void parseHunter(const Json::Value& q,Command& c) {
         for(int i=0;i<6;++i) cmd.drops[i]=indexOf(q["drops"][i],3);
     } else if(a=="stage" || a=="hero" || a=="invest") cmd.value=indexOf(q["value"],100);
     else if(a=="equip"||a=="lock"||a=="salvage"||a=="best"||a=="forge"||a=="merge"||a=="claim"||
-            a=="mail"||a=="wear"||a=="master")cmd.value=indexOf(q["value"],2000000000);
+            a=="pet"||a=="mail"||a=="wear"||a=="master")cmd.value=indexOf(q["value"],2000000000);
     else valid(a=="upgrade" || a=="reset" || a=="start" || a=="route");
 }
 Json::Value hunterReply(const Result& result) {

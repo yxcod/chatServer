@@ -79,8 +79,16 @@ inline void validateHunter(const Value& d){
     if(d["season"].asInt()==8){
         need(d["minClient"].asInt()>=8 && stages.size()>=7 && heroes.size()>=6 && goods.size()>=6);
         need(heroes[4]["sku"].asInt()==5 && !goods[4]["active"].asBool());
+        const bool companion=d["companion"].asInt()==1;
+        if(companion)need(d["minClient"].asInt()>=9 && stages.size()>=10);
+        int last=180,required=0,index=0;
         for(auto& s:stages){
-            num(s["slot"],0,6);title(s["material"],18);num(s["mechanic"],1,7);
+            num(s["slot"],0,6);title(s["material"],18);num(s["mechanic"],1,companion?10:7);
+            if(companion){
+                ++index;
+                last=num(s["duration"],index<=7?last+5:last,index<=7?300:last);
+                required=num(s["forge"],required,index<=3?0:30);
+            }
         }
         need(stages[0]["difficulty"].asInt()*46>stages[2]["difficulty"].asInt()*19);
         need(stages[0]["pace"].asInt()*120<stages[2]["pace"].asInt()*148);

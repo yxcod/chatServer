@@ -1,10 +1,10 @@
 import {test,expect} from '@playwright/test'
 import fs from 'node:fs'
 import {createHash} from 'node:crypto'
-test('预览已签名的觉醒资源',async({page})=>{
+test('预览已签名的星伴远征资源',async({page})=>{
   await page.setViewportSize({width:1440,height:1024})
-  const raw=fs.readFileSync('../game_packs/bug_hunter/awakening/manifest.json','utf8')
-  const pkg={revision:0,folder:'awakening',digest:createHash('sha256').update(raw).digest('hex'),tuning:[],data:JSON.parse(raw)}
+  const raw=fs.readFileSync('../game_packs/bug_hunter/companion/manifest.json','utf8')
+  const pkg={revision:0,folder:'companion',digest:createHash('sha256').update(raw).digest('hex'),tuning:[],data:JSON.parse(raw)}
   await page.route('**/api/admin/v1',async route=>{
     const q=route.request().postDataJSON()
     if(q.action!=='games')return route.fulfill({json:{name:'test',rows:[],total:0,reportCount:0}})
@@ -21,6 +21,8 @@ test('预览已签名的觉醒资源',async({page})=>{
   await expect(page.getByText(/零号 蜂群指令/)).toBeVisible()
   await choose('关卡与首领')
   await expect(page.getByText(/掉落 星砂/)).toBeVisible()
+  await expect(page.getByText(/掉落 源代码/)).toBeVisible()
+  await expect(page.getByText(/首领 285 秒 · 强化 \+10/)).toBeVisible()
   await choose('运营邮件')
   await expect(page.getByRole('button',{name:'确认发放'})).toBeDisabled()
   await choose('角色与技能')

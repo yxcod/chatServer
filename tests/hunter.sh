@@ -289,6 +289,58 @@ assert send("buy",key="e"*32,value=3,amount=98)["code"]==100
 assert send("wear",value=3)["player"]["season"]["wear"]["trail"]==0
 assert send("wear",value=3)["player"]["season"]["wear"]["trail"]==3
 print("Season 8 OK / tiers, idempotency, gear, task, leaderboards, mail, ban")
+assert publish("companion",6)["current"]["revision"]==7
+assert call("alice","load",client=8,release=7)["code"]==426
+def current(action,**args):
+    return call("alice",action,client=9,release=7,**args)
+request=current
+p=request("load")["player"]
+assert p["season"]["pet"]==1 and len(p["records"])==10
+assert send("pet",value=1)["code"]==412
+assert send("stage",value=1,tier=0)["code"]==100
+p=send("start")["player"]
+query("UPDATE bh_player SET started_ms=started_ms-205000 WHERE owner_id=1")
+ticket=dict(params,ticket=p["season"]["ticket"],rev=p["rev"])
+assert request("finish",**ticket)["code"]==412
+ticket["seconds"]=200
+r=request("finish",**ticket)
+assert r==request("finish",**ticket) and r["player"]["season"]["food"]==7
+assert r["player"]["season"]["times"]["1-0"]==200
+with concurrent.futures.ThreadPoolExecutor(2) as ex:
+    replies=list(ex.map(lambda _: request("pet",value=1,rev=r["player"]["rev"]),range(2)))
+assert sorted(x["code"] for x in replies)==[100,409]
+p=request("load")["player"]
+assert p["gold"]==r["player"]["gold"]-175 and p["season"]["pet"]==2 and p["season"]["food"]==4
+assert send("pet",value=1)["code"]==412
+query("UPDATE bh_season SET payload=JSON_SET(payload,'$.bag',JSON_ARRAY()) WHERE owner_id=1")
+assert send("stage",value=4,tier=0)["code"]==100 and send("start")["code"]==412
+def bob(action,**args):
+    return call("bob",action,client=9,release=7,**args)
+fresh=bob("load")["player"]
+assert fresh["cleared"]==0 and not fresh["season"].get("pet")
+assert bob("pet",rev=fresh["rev"],value=1)["code"]==412
+started=bob("start",rev=fresh["rev"])["player"]
+query("UPDATE bh_player SET started_ms=started_ms-205000 WHERE owner_id=2")
+first=dict(params,seconds=201,ticket=started["season"]["ticket"],rev=started["rev"])
+assert bob("finish",**dict(first,seconds=50,progress=20,elites=1,drops=[0]*6,kills=10))["code"]==412
+result=bob("finish",**first)
+assert result==bob("finish",**first)
+assert result["player"]["season"]["hatched"] and bob("load")["player"]["season"]["pet"]==1
+# Equip an isolated fixture and verify the expanded progress columns across logins.
+query("UPDATE bh_season SET payload=JSON_SET(payload,'$.bag',JSON_ARRAY(JSON_OBJECT('id',1,'slot',0,'quality',2,'on',CAST('true' AS JSON),'plus',10,'lock',CAST('false' AS JSON),'affix',0))) WHERE owner_id=1")
+for chapter,duration in enumerate([240,255,270,285,285,285,285],4):
+    assert send("stage",value=chapter,tier=0)["code"]==100
+    started=send("start")["player"]
+    query("UPDATE bh_player SET started_ms=started_ms-400000 WHERE owner_id=1")
+    final=dict(params,rev=started["rev"],ticket=started["season"]["ticket"],seconds=duration+12,kills=525,elites=3,drops=[2,3,2,1,1,3])
+    assert request("finish",**dict(final,seconds=duration-1))["code"]==412
+    if chapter==10:assert request("finish",**dict(final,seconds=duration+76))["code"]==412
+    assert request("finish",**final)["code"]==100
+    saved=request("load")["player"]
+    assert saved["stage"]==chapter and saved["cleared"]==chapter and saved["records"][chapter-1]==100
+    assert saved["season"]["pet"]==2 and saved["season"]["fed"]==9
+print("Cloud campaign: chapters 4..10 and end-of-run timer OK")
+print("Companion: pinned time, unlock, pet costs, concurrency and gear OK")
 print("Hunter integration OK / publish, tune, entitlement, pinned settlement, rollback OK")
 PY
 if [ -n "${HUNTER_LOCAL_TEST:-}" ]; then "$HUNTER_LOCAL_TEST" "$tmp/request"; fi
