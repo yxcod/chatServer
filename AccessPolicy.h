@@ -7,7 +7,7 @@
 namespace access_policy {
 using View = std::string_view;
 inline bool anonymous(View p) {
-    return p == "/hello" || p == "/api/safety/status" ||
+    return p == "/hello" || p == "/api/games/content" || p == "/api/safety/status" ||
         p == "/api/user/login" || p == "/api/user/register" ||
         p == "/api/user/requestRecoveryCode" || p == "/api/user/recoverPassword" ||
         p == "/api/user/passwordReset";

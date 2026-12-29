@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import Points from './Points.vue'
+import GameAdmin from './GameAdmin.vue'
 import StarShopAdmin from './StarShopAdmin.vue'
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import {
@@ -10,6 +11,7 @@ import {
   LayoutDashboard,
   UsersRound,
   ShoppingBag,
+  Gamepad2,
   ShieldBan,
   ScrollText,
   KeyRound,
@@ -54,6 +56,7 @@ const subtitles: Record<string, string> = {
   recovery: '仅显示有效申请 · 请先核实账号归属，再向用户提供安全码',
   reports: '核对举报内容和账号状态，处理结果将写入操作审计',
   users: '查询账号资料，管理登录会话与封禁状态',
+  games: '管理各游戏的资源版本、平衡参数与星贝商品',
   shop: '可视化管理星贝商城主题套装与单件定价，保存后客户端刷新即生效',
   overview: '用户增长与在线情况 · 北京时间',
   penalty: '查看封禁、解封和强制下线记录',
@@ -64,6 +67,7 @@ const subtitles: Record<string, string> = {
 const nav = [
   { key: 'overview', title: '数据概览', icon: LayoutDashboard },
   { key: 'users', title: '用户管理', icon: UsersRound },
+  { key: 'games', title: '在线游戏', icon: Gamepad2 },
   { key: 'shop', title: '商城管理', icon: ShoppingBag },
   { key: 'recovery', title: '安全码申请', icon: Bell },
   { key: 'reports', title: '举报管理', icon: Flag },
@@ -134,6 +138,7 @@ let seq = 0,
   toastTimer: number,
   lastAction = Date.now()
 const security = ref<SafetyState>()
+const gamesRef = ref<InstanceType<typeof GameAdmin>>()
 const shopRef = ref<InstanceType<typeof StarShopAdmin>>()
 function safetyChanged(data: SafetyState) {
   security.value = { phase: data.phase, generation: data.generation, cleanupError: data.cleanupError }
@@ -314,6 +319,8 @@ async function refresh(auto = false): Promise<void> {
         loading.value = false
         return refresh(auto)
       }
+    } else if (key === 'games') {
+      gamesRef.value?.load()
     } else if (key === 'shop') {
       shopRef.value?.load()
     } else if (key === 'overview' || key === 'monitor') {
@@ -543,7 +550,7 @@ onUnmounted(() => {
     <aside :inert="!!selected" :class="{ show: menu }">
       <div class="brand"><MessagesSquare />全信管理中心</div>
       <template v-for="(n, i) in nav" :key="n.key">
-        <small v-if="[0, 1, 6].includes(i)">{{
+        <small v-if="['overview', 'users', 'login'].includes(n.key)">{{
           i === 0 ? '工作台' : i === 1 ? '运营与账号' : '系统运维'
         }}</small>
         <button :class="{ chosen: current === n.key }" @click="go(n.key)">
@@ -601,6 +608,7 @@ onUnmounted(() => {
         <template v-if="current === 'safety'">
           <Safety v-if="security" :state="security" @changed="safetyChanged" @failed="fail" @busy="safetyBusy" />
         </template>
+        <GameAdmin v-else-if="current === 'games'" ref="gamesRef" @failed="fail" />
         <template v-else-if="current === 'shop'">
           <StarShopAdmin ref="shopRef" @failed="fail" />
         </template>

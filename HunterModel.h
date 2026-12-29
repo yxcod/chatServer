@@ -7,7 +7,7 @@ namespace points {
 struct HunterPlayerModel {
     std::string owner, talents = "000000000";
     int rev=0, level=1, gold=0, xp=0, chips=0, hero=0, route=0, stage=1, cleared=0;
-    std::array<int,3> progress{};
+    std::vector<int> progress{0,0,0};
     int wins=0, runs=0, high=0;
     std::int64_t started=0, played=0;
 };
@@ -23,10 +23,13 @@ struct HunterRank {
 };
 struct HunterCommand {
     std::string action;
+    int release=-1,client=0;
     int rev=0, value=0, seconds=0, kills=0, progress=0, elites=0;
     std::array<int,6> drops{};
 };
+struct GameProduct {int sku,price; std::string name; bool active;};
 struct HunterResult {
+    std::vector<GameProduct> products;
     HunterPlayerModel player;
     std::vector<HunterOrderModel> orders;
     std::vector<HunterRank> ranks;

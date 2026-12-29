@@ -215,6 +215,9 @@
     <ClCompile Include="AdminDao.cpp">
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
+    <ClCompile Include="GameOps.cpp">
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
     <ClCompile Include="PointsDao.cpp">
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
@@ -349,6 +352,13 @@
     <ClInclude Include="Logger.h" />
     <ClInclude Include="AdminModel.h" />
     <ClInclude Include="HunterModel.h" />
+    <ClInclude Include="GamePacks.h" />
+    <ClInclude Include="GameTrust.h" />
+    <ClInclude Include="SqlAccess.inl" />
+    <ClInclude Include="GameRelease.inl" />
+    <ClInclude Include="GameOpsDao.inl" />
+    <ClInclude Include="GameOpsService.inl" />
+    <ClInclude Include="GameOpsModel.h" />
     <ClInclude Include="HunterDao.inl" />
     <ClInclude Include="HunterService.inl" />
     <ClInclude Include="PointsModel.h" />

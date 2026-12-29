@@ -1,0 +1,3 @@
+
+# Signed game packages must retain their exact bytes
+/game_packs/** -text

@@ -1,4 +1,5 @@
 #include "PointsDao.h"
+#include "GamePacks.h"
 #include "SystemNoticeDao.h"
 #include "DatabaseConnectionPool.h"
 #include "AccessPolicy.h"
@@ -14,33 +15,7 @@
 
 namespace points {
 namespace {
-using Db = sql::Connection;
-using Row = sql::ResultSet;
-using Args = std::vector<string>;
-using std::to_string;
-auto prepare(Db& db, const string& query, const Args& args) {
-    std::unique_ptr<sql::PreparedStatement> cmd(db.prepareStatement(query));
-    unsigned i = 0;
-    for (auto& a : args) cmd->setString(++i, a);
-    return cmd;
-}
-template<class F> void read(Db& db, const string& query, const Args& args, F consume) {
-    auto cmd = prepare(db,query,args);
-    std::unique_ptr<Row> rows(cmd->executeQuery());
-    while (rows->next()) consume(*rows);
-}
-string col(Row& r, int i) { return r.getString(i).asStdString(); }
-string one(Db& db, const string& query, const Args& args = {}) {
-    string value;
-    read(db,query,args,[&](Row& r){ value=col(r,1); });
-    return value;
-}
-int write(Db& db, const string& query, const Args& args) {
-    return prepare(db,query,args)->executeUpdate();
-}
-Number clockMs(Db& db) {
-    return std::stoll(one(db,"SELECT CAST(UNIX_TIMESTAMP(NOW(3))*1000 AS SIGNED)"));
-}
+#include "SqlAccess.inl"
 void check(bool ok, int code=403) { if (!ok) throw code; }
 
 // Every credit/debit uses the same locked wallet and immutable entry in one transaction.
@@ -842,6 +817,7 @@ void act(Db& db, const Command& c, Result& out) {
     }
     out.mine=delta;
 }
+#include "GameRelease.inl"
 #include "HunterDao.inl"
 } // namespace
 

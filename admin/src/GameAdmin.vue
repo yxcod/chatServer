@@ -1,0 +1,165 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { request, date } from './api'
+import { PackageCheck, RotateCcw, Rocket, Gamepad2 } from 'lucide-vue-next'
+
+type Change = { group:string; index:number; key:string; value:unknown }
+type Pack = { revision:number; folder:string; actor:string; created:number; reason:string; tuning:Change[]; digest:string; data:Record<string,any> }
+type Channel = {game:string; head:number}
+type Report = { current:Pack; candidates:Pack[]; history:Pack[]; invalid:string[]; players:Record<string,any>[]
+  channels:Channel[]; users:number; runs:number; spent:number; sales:number }
+const emit = defineEmits<{failed:[unknown]}>()
+const channels=ref<Channel[]>([]), game=ref(''), busy=ref(false), info=ref<Report>()
+const tab=ref('packs'), draft=ref<Pack>(), data=ref<Record<string,any>>({}), tip=ref('')
+const titles:Record<string,string>={packs:'资源发布',heroes:'角色与技能',stages:'关卡与首领',enemies:'敌人',goods:'星贝商城',events:'活动',players:'玩家榜',history:'发布记录'}
+const fields:Record<string,string[]>={heroes:['health','attack','rate'],enemies:['health','speed','damage'],goods:['price','active'],stages:['difficulty','pace','bonus','barrage','reinforce','waves','picks','gates'],events:['name','start','end','active']}
+const captions:Record<string,string>={health:'生命 %',attack:'攻击 %',rate:'攻速 %',speed:'移速 %',damage:'伤害 %',price:'价格 · 星贝',active:'启用',difficulty:'难度 %',pace:'出怪间隔 %',bonus:'通关金币',barrage:'弹幕数',reinforce:'援军编号',waves:'四阶段敌人编号',picks:'奖励时间（秒）',gates:'补给时间（秒）',name:'活动标题',start:'开始时间',end:'结束时间'}
+const skills:Record<string,string>={seek:'追踪弹',burst:'散射',clone:'镜像秒数',freeze:'减速秒数',heal:'恢复百分比',shield:'护盾时长（0.1 秒）'}
+const tabs=computed(()=>game.value==='bug_hunter'?Object.keys(titles):['packs','history'])
+const preview=computed(()=>!!draft.value && !draft.value.revision)
+function select(p?:Pack){
+  draft.value=p
+  data.value=JSON.parse(JSON.stringify(p?.data||{}))
+  for(const c of p?.tuning||[])data.value[c.group][c.index][c.key]=c.value
+  tip.value=''
+}
+const changes=computed(()=>{
+  const result:Change[]=[]
+  if(game.value==='bug_hunter' && draft.value)
+    for(const group of Object.keys(fields)) (data.value[group]||[]).forEach((row:any,index:number)=>{
+      for(const key of fields[group]) if(JSON.stringify(row[key])!==JSON.stringify(draft.value!.data[group][index][key]))
+        result.push({group,index,key,value:row[key]})
+    })
+  return result
+})
+const dirty=computed(()=>JSON.stringify(changes.value)!==JSON.stringify(draft.value?.tuning||[]))
+function discard(){return !dirty.value || confirm('放弃未发布的参数修改？')}
+async function load(id=game.value){
+  if(busy.value||!discard())return
+  busy.value=true
+  try{await fetchData(id)}catch(e){emit('failed',e)}finally{busy.value=false}
+}
+async function fetchData(id:string){
+  const list=(await request<Report>('games',{op:'index'})).channels
+  const next=list.find(c=>c.game===id)||list[0]
+  const result=next?await request<Report>('games',{op:'detail',game:next.game}):undefined
+  channels.value=list;game.value=next?.game||'';info.value=result
+  tab.value='packs'
+  select(result?.current.revision?result.current:undefined)
+}
+async function publish(revision=0){
+  if(!info.value||busy.value)return
+  const head=info.value.current.revision
+  const op=revision?'rollback':preview.value?'publish':'tune'
+  const target=revision?'恢复到 #'+revision:preview.value?'发布 '+draft.value?.folder+'，以预览中的参数为准':'更新线上参数'
+  if(!confirm(game.value+' · 当前 #'+head+'\n确认'+target+'？将生成新版本。'))return
+  busy.value=true
+  try{
+    await request('games',{op,game:game.value,head,revision,folder:draft.value?.folder,digest:draft.value?.digest,tuning:changes.value})
+    await fetchData(game.value)
+    tip.value='已发布新版本 #'+info.value.current.revision
+  }catch(e){tip.value='请检查参数范围、资源版本和线上版本号，刷新后重试';emit('failed',e)}
+  finally{busy.value=false}
+}
+function setArray(row:any,k:string,evt:Event){
+  const input=evt.target as HTMLInputElement
+  try{const v=JSON.parse(input.value);if(Array.isArray(v)){ row[k]=v;return }}catch{}
+  input.value=JSON.stringify(row[k]);tip.value='数组格式无效，已恢复上次的值'
+}
+function clock(t:number){const d=new Date(t*1000);return new Date(+d-d.getTimezoneOffset()*60000).toISOString().slice(0,16)}
+onMounted(()=>load())
+defineExpose({load})
+</script>
+
+<template>
+<section class="gameOps">
+  <div class="strip">
+    <button v-for="c in channels" :key="c.game" :disabled="busy" :class="{chosen:c.game===game}" @click="load(c.game)">
+      <Gamepad2 :size="18"/> {{ c.game==='bug_hunter'?'消灭 BUG':c.game }} · #{{ c.head }}
+    </button>
+    <button :disabled="busy" @click="load()">{{busy?'校验中…':'重新扫描'}}</button>
+  </div>
+  <p v-if="!info && !busy">未发现游戏。请检查服务器 game_packs 目录和数据库迁移。</p>
+  <template v-if="info">
+    <div class="metrics" v-if="game==='bug_hunter'">
+      <div v-for="(n,k) in {'玩家总数':info.users,'累计对局':info.runs,'成交笔数':info.sales,'消耗星贝':info.spent}" :key="k">{{k}}<b>{{n.toLocaleString()}}</b></div>
+    </div>
+    <nav class="strip"><button v-for="k in tabs" :key="k" :class="{chosen:k===tab}" @click="tab=k">{{titles[k]}}</button></nav>
+    <div class="strip panel" v-if="draft && !['history','players'].includes(tab)">
+      <strong>{{preview?'待发布预览':'线上 #'+draft.revision}} · {{data.label}} v{{data.version}}</strong>
+      <span>最低客户端 {{data.minClient}}</span>
+      <button v-if="preview||dirty" :disabled="busy" @click="select(info.current.revision?info.current:undefined)">取消修改</button>
+      <button v-if="preview||dirty" class="primary" :disabled="busy" @click="publish()"><Rocket :size="16"/>{{preview?'发布资源包':'发布参数修改'}}</button>
+    </div>
+    <p role="status" v-if="tip">{{tip}}</p>
+    <article v-if="tab==='packs'">
+      <h3>待发布资源包</h3>
+      <p>将签好的独立目录放入 game_packs/{{game}}/ 后重新扫描。新包采用包内初始参数，发布前可在上方各栏目调整。请保留历史目录以供回退。</p>
+      <p v-if="!info.candidates.length && !info.invalid.length">暂无新资源，可直接调整线上参数或查看发布记录。</p>
+      <p v-if="info.invalid.length" class="bad">校验失败 · {{info.invalid.join('、')}}</p>
+      <div class="strip row" v-for="p in info.candidates" :key="p.folder">
+        <PackageCheck :size="20"/><strong>{{p.data.title}} · {{p.data.label}}</strong> v{{p.data.version}} / {{p.folder}}
+        <span>{{p.data.files.length}} 个资源</span>
+        <button :disabled="busy||info.history.some(h=>h.folder===p.folder)||p.folder===draft?.folder" @click="discard()&&select(p)">{{p.folder===info.current.folder?'当前版本':info.history.some(h=>h.folder===p.folder)?'已发布':'预览'}}</button>
+      </div>
+      <template v-if="draft">
+        <p>清单摘要 · {{draft.digest}}</p>
+        <p v-for="f in data.files" :key="f.name">{{f.name}} · {{Math.ceil(f.bytes/1024)}} KB</p>
+        <details><summary>查看完整生效配置</summary><pre>{{JSON.stringify(data,null,2)}}</pre></details>
+      </template>
+    </article>
+    <article v-else-if="tab==='history'">
+      <h3>最近 100 次发布</h3>
+      <div class="strip row" v-for="h in info.history" :key="h.revision">
+        <b>#{{h.revision}} · {{h.folder}}</b>{{h.reason==='publish'?'发布资源':h.reason==='tune'?'调整参数':(h.reason||'').replace('rollback','恢复')}} · {{h.actor}}<span>{{date(h.created)}}</span>
+        <button :disabled="busy||dirty||preview||h.revision===info.current.revision" @click="publish(h.revision)"><RotateCcw :size="15"/>恢复此版本</button>
+      </div>
+    </article>
+    <article v-else-if="tab==='players'">
+      <h3>最高分前 100 名</h3>
+      <table><thead><tr><th>名次</th><th>昵称</th><th>等级</th><th>最高分</th><th>胜利</th><th>通关章节</th><th>最近游玩</th></tr></thead>
+        <tbody><tr v-for="(p,i) in info.players" :key="i"><td>{{i+1}}</td><td>{{p.nick}}</td><td>{{p.level}}</td><td>{{p.score}}</td><td>{{p.wins}}</td><td>{{p.cleared}}</td><td>{{date(p.played)}}</td></tr></tbody>
+      </table>
+    </article>
+    <template v-else>
+      <p v-if="tab==='stages' && draft">出怪间隔可设为 50–100%，数值越小出怪越快。援军填 0 表示关闭。时间数组依次输入 3 次奖励和 8 次补给的秒数，同类至少间隔 8 秒，最晚为 168 秒。</p>
+      <p v-if="tab==='goods' && draft">商品下架后保留已购权益。价格须为 1 至 1,000,000 的整数。</p>
+      <p v-if="!data[tab]?.length">{{draft?'此版本暂无内容':'请先在资源发布中选择预览'}}</p>
+      <div class="editors">
+      <article v-for="(r,i) in data[tab]" :key="tab+String(i)">
+        <h3><i v-if="r.tint" :style="{backgroundColor:'#'+r.tint}" />{{r.id??i}} · {{r.name}} {{r.skill||r.boss||''}}</h3>
+        <p v-if="r.desc">{{r.desc}}</p>
+        <p v-if="r.powers?.length">{{r.powers.map((p:any)=>(skills[p.type]||p.type)+' × '+p.value).join(' · ')}}</p>
+        <div class="strip">
+          <label v-for="k in fields[tab]" :key="k">{{captions[k]}}
+            <input v-if="Array.isArray(r[k])" :value="JSON.stringify(r[k])" @change="setArray(r,k,$event)">
+            <input v-else-if="k==='start'||k==='end'" type="datetime-local" :value="clock(r[k])" @change="r[k]=new Date(($event.target as HTMLInputElement).value).getTime()/1000||0">
+            <input v-else-if="k==='active'" type="checkbox" v-model="r[k]">
+            <input v-else-if="k==='name'" v-model="r[k]">
+            <input v-else type="number" v-model.number="r[k]">
+          </label>
+        </div>
+      </article>
+      </div>
+    </template>
+  </template>
+</section>
+</template>
+<style scoped>
+.gameOps{display:grid;gap:16px;min-width:0;grid-template-columns:minmax(0,1fr)}
+.strip,.strip button{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.strip button{border-radius:9px;background:white;color:#38536a;border:1px solid #dde7ed;padding:9px 14px;cursor:pointer;font-weight:600}
+.strip button:disabled{opacity:.5;cursor:default}
+.strip button.chosen,.strip button:hover{color:#087760;background:#e1f7ee;border-color:#bce6d7}
+.strip button.primary{background:#06785b;color:#fff}
+.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(138px,1fr));gap:12px}
+article{width:100%;min-width:0}.editors{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(min(415px,100%),1fr))}
+article,.metrics div,.panel{border:1px solid #e0e9ea;border-radius:15px;padding:20px;background:white;overflow:auto}
+.metrics div,span,p,label{color:#647787;font-size:13px;overflow-wrap:anywhere}
+.metrics b{display:block;color:#122e3e;font-size:26px;margin-top:7px}
+.strip span{margin-right:auto}.panel{background:#f3fafa}.row{padding:16px 0;border-top:1px solid #edf1f4}
+h3 i{display:inline-block;width:13px;height:13px;border-radius:50%;margin-right:10px;box-shadow:inset 0 0 0 1px #0001}h3{font-size:16px;margin:0 0 14px}p{line-height:1.65;margin:0 0 12px}.bad{color:#c0392b}
+label{max-width:100%;min-width:0;display:grid;gap:7px;margin:4px 10px 4px 0}
+input{max-width:100%;min-width:0;padding:8px;border:1px solid #d5e3e7;border-radius:8px}input[type=number]{width:110px}
+input[type=checkbox]{width:20px;height:20px;accent-color:#078560}
+</style>

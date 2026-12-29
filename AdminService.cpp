@@ -19,6 +19,7 @@
 #include "AdminDao.h"
 #include "PointsDao.h"
 #include "PointsService.h"
+#include "GameOpsModel.h"
 #include "ThemePackStore.h"
 #include "EffectPackStore.h"
 #include "SparkService.h"
@@ -469,6 +470,10 @@ void handle(const Value &q, const std::string &cookie, const Callback &cb)
             return reply(cb, 200, out);
         }
     }
+    if (action == "games") {
+        if (safety.phase != 0) throw 423;
+        return reply(cb,200,livegames::handle(q,owner));
+    }
     if (action == "points") {
         const auto op = field(q, "op");
         if (safety.phase != 0 && op != "list" && op != "catalogList" &&
@@ -807,6 +812,15 @@ void install()
         }
         reply(cb,200,data);
     }, {Post});
+    app().registerHandler("/api/games/content", [](const HttpRequestPtr &req, Callback &&cb) {
+        try {
+            require(req->body().size() <= 1024);
+            const auto body = req->getJsonObject();
+            require(body != nullptr);
+            reply(cb,200,livegames::handle(*body));
+        } catch (int status) { Value v; v["code"]=status; reply(cb,status,v); }
+        catch (...) { Value v; v["code"]=503; reply(cb,503,v); }
+    }, {Post});
     app().registerHandler("/api/points", [](const HttpRequestPtr &req, Callback &&cb) {
         Value data;
         try {
@@ -973,10 +987,10 @@ void install()
         [](const drogon::HttpRequestPtr &req, Callback &&cb) {
             if (req->localAddr().toPort() != 5556 || req->peerAddr().toIp() != "127.0.0.1" ||
                 req->getHeader("origin") != origin || req->getHeader("x-bigchat-admin") != "1" ||
-                req->body().size() > 16384)
+                req->body().size() > 65536)
                 return reply(cb, 403, Value());
             auto q = req->getJsonObject();
-            if (!q || !q->isObject())
+            if (!q || !q->isObject() || (req->body().size() > 16384 && (*q)["action"] != "games"))
                 return reply(cb, 400, Value());
             if (++queued > 300)
             {

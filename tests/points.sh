@@ -39,7 +39,7 @@ db "$schema" < sql/system_notice.sql
 db "$schema" -e "ALTER TABLE groupMember ADD quitTime BIGINT"
 db "$schema" < sql/star_shop.sql
 db "$schema" < sql/star_shop.sql
-cp GroupMemberDao.* GroupMemberModel.h SystemNotice* AccountDeletionDao.* PointsDao.* PointsService.* PointsModel.h HunterModel.h HunterDao.inl HunterService.inl AccessPolicy.h "$tmp"
+cp GroupMemberDao.* GroupMemberModel.h SystemNotice* AccountDeletionDao.* PointsDao.* PointsService.* PointsModel.h HunterModel.h HunterDao.inl HunterService.inl SqlAccess.inl GameRelease.inl GameOpsModel.h GamePacks.h GameTrust.h ThemePackStore.h EffectPackStore.h EncryptUtil.h AccessPolicy.h "$tmp"
 cat > "$tmp/DatabaseConnectionPool.h" <<'CPP'
 #pragma once
 #include <jdbc/mysql_driver.h>
@@ -317,7 +317,7 @@ CPP
 ${CXX:-c++} -std=c++17 -pthread -I"$JDBC_PREFIX/include" -L"$JDBC_PREFIX/lib64" -L"$JDBC_PREFIX/lib" \
  -I/opt/homebrew/include -L/opt/homebrew/lib "$tmp/GroupMemberDao.cpp" "$tmp/SystemNoticeDao.cpp" "$tmp/SystemNoticeService.cpp" \
  "$tmp/AccountDeletionDao.cpp" "$tmp/PointsDao.cpp" "$tmp/PointsService.cpp" "$tmp/test.cpp" \
- -lmysqlcppconn -ljsoncpp -o "$tmp/check"
+ -I/opt/homebrew/opt/openssl@3/include -L/opt/homebrew/opt/openssl@3/lib -lmysqlcppconn -ljsoncpp -lcrypto -o "$tmp/check"
 TEST_SCHEMA="$schema" "$tmp/check"
 # Net 990 for user1 and 23 grants of 10 for user4.
 test "$(db "$schema" -N -e 'SELECT SUM(balance)+(SELECT SUM(remaining) FROM point_gift) FROM point_wallet')" = 1220

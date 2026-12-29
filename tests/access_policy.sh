@@ -47,6 +47,7 @@ sed -n '/^bool allowRequest(/,/^}/p' AdminService.cpp >> "$tmp/test.cpp"
 cat >> "$tmp/test.cpp" <<'CPP'
 int main() {
     using namespace access_policy;
+    assert(anonymous("/api/games/content") && !anonymous("/api/games/content/admin") && !anonymous("/api/points"));
     Value report;
     report["target"]="target";
     report["description"]="details";
