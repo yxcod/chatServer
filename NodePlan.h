@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <fstream>
 #include <json/json.h>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -20,8 +21,15 @@ inline constexpr const char* mediaPaths[] = {
     "/api/group/resource/cover/upload", "/api/group/resource/delete"
 };
 inline std::string env(const char* key) {
+#ifdef _MSC_VER
+    char* value = nullptr;
+    if (_dupenv_s(&value, nullptr, key) != 0 || !value) return {};
+    const std::unique_ptr<char, decltype(&std::free)> owned(value, &std::free);
+    return owned.get();
+#else
     auto p = std::getenv(key);
     return p ? p : "";
+#endif
 }
 inline bool internalIp(const std::string& ip) {
     std::array<unsigned,4> octets{};

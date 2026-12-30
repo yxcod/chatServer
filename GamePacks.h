@@ -4,6 +4,7 @@
 #include "ThemePackStore.h"
 #include <openssl/evp.h>
 #include <openssl/pem.h>
+#include <cstdlib>
 #include <filesystem>
 #include <memory>
 #include <map>
@@ -19,7 +20,16 @@ inline bool slug(const string& s){
     return s.size()<=40 && theme_packs::validPackId(s);
 }
 inline fs::path root(){
+#ifdef _MSC_VER
+    // Read the native Windows path without a code-page conversion.
+    wchar_t* value = nullptr;
+    if (_wdupenv_s(&value, nullptr, L"BIGCHAT_GAME_PACK_DIR") == 0 && value) {
+        const std::unique_ptr<wchar_t, decltype(&std::free)> owned(value, &std::free);
+        if (*value) return fs::path(owned.get());
+    }
+#else
     if(auto p=std::getenv("BIGCHAT_GAME_PACK_DIR");p && *p)return fs::u8path(p);
+#endif
     return theme_packs::executableDir()/"game_packs";
 }
 inline string compact(const Value& v){
