@@ -339,6 +339,31 @@ for chapter,duration in enumerate([240,255,270,285,285,285,285],4):
     saved=request("load")["player"]
     assert saved["stage"]==chapter and saved["cleared"]==chapter and saved["records"][chapter-1]==100
     assert saved["season"]["pet"]==2 and saved["season"]["fed"]==9
+def lab(action="load",**args):
+    return call("alice",action,client=10,release=7,**args)
+def change(action,value):
+    return lab(action,value=value,rev=lab()["player"]["rev"])
+query("UPDATE bh_season SET payload=JSON_SET(payload,'$.parts',16,'$.food',10,'$.pet',5) WHERE owner_id=1")
+fresh=lab()["player"]
+assert fresh["season"]["lab93"] and "lab93" not in request("load")["player"]["season"]
+assert change("partner",4)["code"]==412 and change("partner",3)["player"]["season"]["partner"]==3
+assert change("specialize",0)["player"]["season"]["specs"][str(fresh["hero"])]==1
+assert change("presetSave",0)["code"]==100
+assert change("presetLoad",0)["code"]==100
+before=lab()["player"]
+with concurrent.futures.ThreadPoolExecutor(2) as ex:
+    results=list(ex.map(lambda _: lab("ascend",value=0,rev=before["rev"]),range(2)))
+assert sorted(r["code"] for r in results)==[100,409]
+after=lab()["player"]
+assert after["gold"]==before["gold"]-500 and after["season"]["stars"]==1 and after["season"]["food"]==0
+assert change("ascend",1)["code"]==412
+assert change("lock",1)["code"]==100 and change("reroll",1)["code"]==412
+assert change("lock",1)["code"]==100
+new=change("reroll",1)["player"]["season"]
+assert new["parts"]==8 and new["bag"][0]["affix"]!=0
+query("UPDATE bh_season SET payload=JSON_SET(payload,'$.bag',JSON_ARRAY()) WHERE owner_id=1")
+assert change("presetLoad",0)["code"]==412
+print("Growth OK / concurrent ascension, specialization, partners, reroll and missing presets")
 print("Cloud campaign: chapters 4..10 and end-of-run timer OK")
 print("Companion: pinned time, unlock, pet costs, concurrency and gear OK")
 print("Hunter integration OK / publish, tune, entitlement, pinned settlement, rollback OK")

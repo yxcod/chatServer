@@ -76,6 +76,14 @@ async function publish(revision=0){
   if(!info.value||busy.value)return
   const head=info.value.current.revision
   const op=revision?'rollback':preview.value?'publish':'tune'
+  if(op==='publish' && draft.value){
+    if(info.value.history.some(r=>r.folder===draft.value?.folder)){
+      tip.value='该资源包已发布过。如需恢复，请前往发布记录。'; return
+    }
+    if(head && draft.value.data.version<=info.value.current.data.version){
+      tip.value='资源版本号须高于线上版本。如需回退，请前往发布记录。'; return
+    }
+  }
   const target=revision?'恢复到 #'+revision:preview.value?'发布 '+draft.value?.folder+'，以预览中的参数为准':'更新线上参数'
   if(!confirm(game.value+' · 当前 #'+head+'\n确认'+target+'？将生成新版本。'))return
   busy.value=true
@@ -83,7 +91,7 @@ async function publish(revision=0){
     await request('games',{op,game:game.value,head,revision,folder:draft.value?.folder,digest:draft.value?.digest,tuning:changes.value})
     await fetchData(game.value)
     tip.value='已发布新版本 #'+info.value.current.revision
-  }catch(e){tip.value='请检查参数范围、资源版本和线上版本号，刷新后重试';emit('failed',e)}
+  }catch(e){tip.value=e instanceof Error?e.message:'请核对资源参数与线上版本号';emit('failed',e)}
   finally{busy.value=false}
 }
 function setArray(row:any,k:string,evt:Event){

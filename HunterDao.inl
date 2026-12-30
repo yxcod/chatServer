@@ -234,13 +234,16 @@ void hunter(Db& db,const Command& c,Result& out) {
             const int current=s["wear"].get(slot,slot=="trail" && owns(3)?3:0).asInt();
             s["wear"][slot]=current==v?0:v;
         } else if(season){
-            season8::action(db,s,p,a,v,chapters);
+            if(!(companion && cmd.client>=10 && season8::growth(db,s,p,a,v)))
+                season8::action(db,s,p,a,v,chapters);
         } else throw 400;
     }
     if(season){
         s["level"]=p.level;
         if(mutate && a!="start")s["ticket"]="";
+        if(companion && cmd.client>=10)s["lab93"]=true;
         h.season.payload=livegames::compact(s);
+        s.removeMember("lab93");
         if(mutate){
             s.removeMember("mail");
             write(db,"INSERT INTO bh_season(owner_id,payload) VALUES(?,?) ON DUPLICATE KEY UPDATE payload=VALUES(payload)",

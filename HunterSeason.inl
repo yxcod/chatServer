@@ -40,6 +40,54 @@ void grant(Value& s,int slot,int quality,int affix){
     s["bag"].append(item);s["loot"].append(item);
 }
 int randomByte(Db& db){return std::stoi(one(db,"SELECT ORD(RANDOM_BYTES(1))"));}
+// This path is called after the existing wallet, player and season row locks.
+bool growth(Db& db,Value& s,HunterPlayerModel& p,const string& a,int v) {
+    auto& bag=s["bag"];
+    if(a=="partner"){
+        const int gate[]={1,2,4,6};
+        check(v>=0 && v<4 && p.cleared>=gate[v] && s["pet"].asInt()>0,412);
+        s["partner"]=v;
+    }else if(a=="ascend"){
+        int rank=s["stars"].asInt();
+        check(rank>=0 && rank<3 && v==rank && s["pet"].asInt()>=5*(rank+1),412);
+        const int food=10*(rank+1),gold=500*(rank+1);
+        check(s["food"].asInt()>=food && p.gold>=gold,412);
+        s["food"]=s["food"].asInt()-food;p.gold-=gold;s["stars"]=rank+1;
+    }else if(a=="specialize"){
+        check(v>=0 && v<3 && p.level>=3,412);
+        s["specs"][to_string(p.hero)]=v+1;
+    }else if(a=="reroll"){
+        check(v>0 && s["parts"].asInt()>=8,412);
+        bool found=false;
+        for(auto& item:bag)if(item["id"].asInt()==v){
+            check(!item["lock"].asBool(),412);
+            item["affix"]=(item["affix"].asInt()+1+randomByte(db)%3)%4;
+            found=true;break;
+        }
+        check(found,412);
+        s["parts"]=s["parts"].asInt()-8;
+    }else if(a=="presetSave" || a=="presetLoad"){
+        check(v>=0 && v<3,412);
+        auto& preset=s["presets"][to_string(v)];
+        if(a=="presetSave"){
+            Value ids(Json::arrayValue);
+            for(const auto& item:bag)if(item["on"].asBool())ids.append(item["id"]);
+            check(ids.size()>0 && ids.size()<=6,412);
+            preset=ids;
+        }else{
+            check(preset.isArray() && preset.size()>0 && preset.size()<=6,412);
+            unsigned found=0;
+            for(auto& item:bag){
+                bool wear=false;
+                for(const auto& n:preset)if(item["id"]==n){wear=true;break;}
+                if(wear)++found;
+                item["on"]=wear;
+            }
+            check(found==preset.size(),412);
+        }
+    }else return false;
+    return true;
+}
 void action(Db& db,Value& s,HunterPlayerModel& p,const string& a,int v,int chapters){
     auto& bag=s["bag"];
     int parts=s["parts"].asInt();
