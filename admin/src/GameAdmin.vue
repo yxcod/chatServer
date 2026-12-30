@@ -13,7 +13,9 @@ const channels=ref<Channel[]>([]), game=ref(''), busy=ref(false), info=ref<Repor
 const tab=ref('packs'), draft=ref<Pack>(), data=ref<Record<string,any>>({}), tip=ref('')
 const titles:Record<string,string>={packs:'资源发布',heroes:'角色与技能',stages:'关卡与首领',enemies:'敌人',goods:'星贝商城',events:'活动',players:'玩家榜',mail:'运营邮件',history:'发布记录'}
 const fields:Record<string,string[]>={heroes:['health','attack','rate'],enemies:['health','speed','damage'],goods:['price','active'],stages:['difficulty','pace','bonus','barrage','reinforce','mechanic','slot','waves','picks','gates'],events:['name','start','end','active']}
-const captions:Record<string,string>={health:'生命 %',attack:'攻击 %',rate:'攻速 %',speed:'移速 %',damage:'伤害 %',price:'价格 · 星贝',active:'启用',mechanic:'机制编号（星伴版 1–10）',slot:'首件槽位 0–6',difficulty:'难度 %',pace:'出怪间隔 %',bonus:'通关金币',barrage:'弹幕数',reinforce:'援军编号',waves:'四阶段敌人编号',picks:'奖励时间（秒）',gates:'补给时间（秒）',name:'活动标题',start:'开始时间',end:'结束时间'}
+const mechanisms=['加速带','热量','磁暴','残影','废料','氧气','矩阵','跃迁','终端','崩塌','熔断火线','引力漩涡','天罚光柱','多维法则']
+const availableMechanisms=computed(()=>mechanisms.slice(0,data.value.stages?.length===14?14:data.value.companion?10:7))
+const captions:Record<string,string>={health:'生命 %',attack:'攻击 %',rate:'攻速 %',speed:'移速 %',damage:'伤害 %',price:'价格 · 星贝',active:'启用',mechanic:'环境机制',slot:'首件槽位 0–6',difficulty:'难度 %',pace:'出怪间隔 %',bonus:'通关金币',barrage:'弹幕数',reinforce:'援军编号',waves:'四阶段敌人编号',picks:'奖励时间（秒）',gates:'补给时间（秒）',name:'活动标题',start:'开始时间',end:'结束时间'}
 const skills:Record<string,string>={seek:'追踪弹',burst:'散射',clone:'镜像秒数',freeze:'减速秒数',heal:'恢复百分比',shield:'护盾时长（0.1 秒）'}
 const tabs=computed(()=>game.value==='bug_hunter'?Object.keys(titles):['packs','history'])
 const preview=computed(()=>!!draft.value && !draft.value.revision)
@@ -85,7 +87,8 @@ async function publish(revision=0){
     }
   }
   const target=revision?'恢复到 #'+revision:preview.value?'发布 '+draft.value?.folder+'，以预览中的参数为准':'更新线上参数'
-  if(!confirm(game.value+' · 当前 #'+head+'\n确认'+target+'？将生成新版本。'))return
+  const notice=!revision && preview.value && data.value.stages?.length===14?'\n请确认已分发新版全信，低于协议 '+data.value.minClient+' 的客户端将无法联机。':''
+  if(!confirm(game.value+' · 当前 #'+head+'\n确认'+target+'？将生成新版本。'+notice))return
   busy.value=true
   try{
     await request('games',{op,game:game.value,head,revision,folder:draft.value?.folder,digest:draft.value?.digest,tuning:changes.value})
@@ -124,6 +127,7 @@ defineExpose({load})
       <button v-if="preview||dirty" :disabled="busy" @click="select(info.current.revision?info.current:undefined)">取消修改</button>
       <button v-if="preview||dirty" class="primary" :disabled="busy" @click="publish()"><Rocket :size="16"/>{{preview?'发布资源包':'发布参数修改'}}</button>
     </div>
+    <p v-if="preview && data.stages?.length===14">十四章版本要求游戏客户端协议 {{data.minClient}} 及以上。请先分发新版全信，资源发布后旧版客户端将无法联机。</p>
     <p role="status" v-if="tip">{{tip}}</p>
     <article v-if="tab==='packs'">
       <h3>待发布资源包</h3>
@@ -165,14 +169,14 @@ defineExpose({load})
       </table>
     </article>
     <template v-else>
-      <p v-if="tab==='stages' && draft">机制按加速、热量、磁暴、残影、废料、氧气、矩阵编号 1–7。星伴远征还支持 8 跃迁、9 终端、10 崩塌。槽位按键盘、主机、鼠标、显卡、耳机、显示器、随机编号 0–6。出怪间隔可设为 50–100%，数值越小出怪越快。援军填 0 表示关闭。时间数组依次输入 3 次奖励和 8 次补给的秒数，同类至少间隔 8 秒，最晚为 168 秒。</p>
+      <p v-if="tab==='stages' && draft">共 {{data.stages?.length}} 章 · {{data.enemies?.length}} 种敌人。槽位按键盘、主机、鼠标、显卡、耳机、显示器、随机编号 0–6。出怪间隔可设为 50–100%，数值越小出怪越快。援军填 0 表示关闭。时间数组依次输入 3 次奖励和 8 次补给的秒数，同类至少间隔 8 秒，最晚为 168 秒。</p>
       <p v-if="tab==='goods' && draft">商品下架后保留已购权益。价格须为 1 至 1,000,000 的整数。</p>
       <p v-if="!data[tab]?.length">{{draft?'此版本暂无内容':'请先在资源发布中选择预览'}}</p>
       <div class="editors">
       <article v-for="(r,i) in data[tab]" :key="tab+String(i)">
         <h3><i v-if="r.tint" :style="{backgroundColor:'#'+r.tint}" />{{r.id??i}} · {{r.name}} {{r.skill||r.boss||''}}</h3>
-        <p v-if="r.mechanic">机制 {{r.mechanic}} · {{['加速带','热量','磁暴','残影','废料','氧气','矩阵','跃迁','终端','崩塌'][r.mechanic-1]}}<span v-if="r.duration"> · 首领 {{r.duration}} 秒 · 强化 +{{r.forge}} · 门与奖励时间按 180 秒基准等比延长</span></p>
-        <p v-else-if="r.desc">{{r.desc}}</p>
+        <p v-if="r.mechanic">机制 {{r.mechanic}} · {{mechanisms[r.mechanic-1]}}<span v-if="r.duration"> · 首领 {{r.duration}} 秒 · 强化 +{{r.forge}} · 门与奖励时间按 180 秒基准等比延长</span></p>
+        <p v-if="r.desc">{{r.desc}}</p>
         <p v-if="r.material">掉落 {{r.material}} · {{['键盘','主机','鼠标','显卡','耳机','显示器','全槽随机'][r.slot]}} · 调试 / 超频 / 崩坏</p>
         <p v-if="tab==='goods' && data.season===8 && r.id===5">第三章通关解锁，不参与出售</p>
         <p v-if="r.powers?.length">{{r.powers.map((p:any)=>(skills[p.type]||p.type)+' × '+p.value).join(' · ')}}</p>
@@ -181,6 +185,9 @@ defineExpose({load})
             <input v-if="Array.isArray(r[k])" :value="JSON.stringify(r[k])" @change="setArray(r,k,$event)">
             <input v-else-if="k==='start'||k==='end'" type="datetime-local" :value="clock(r[k])" @change="r[k]=new Date(($event.target as HTMLInputElement).value).getTime()/1000||0">
             <input v-else-if="k==='active'" type="checkbox" :disabled="tab==='goods' && data.season===8 && r.id===5" v-model="r[k]">
+            <select v-else-if="k==='mechanic'" v-model.number="r[k]">
+              <option v-for="(name,j) in availableMechanisms" :key="j" :value="j+1">{{j+1}} · {{name}}</option>
+            </select>
             <input v-else-if="k==='name'" v-model="r[k]">
             <input v-else type="number" v-model.number="r[k]">
           </label>
@@ -206,6 +213,6 @@ article,.metrics div,.panel{border:1px solid #e0e9ea;border-radius:15px;padding:
 .strip span{margin-right:auto}.panel{background:#f3fafa}.row{padding:16px 0;border-top:1px solid #edf1f4}
 h3 i{display:inline-block;width:13px;height:13px;border-radius:50%;margin-right:10px;box-shadow:inset 0 0 0 1px #0001}h3{font-size:16px;margin:0 0 14px}p{line-height:1.65;margin:0 0 12px}.bad{color:#c0392b}
 label{max-width:100%;min-width:0;display:grid;gap:7px;margin:4px 10px 4px 0}
-input{max-width:100%;min-width:0;padding:8px;border:1px solid #d5e3e7;border-radius:8px}input[type=number]{width:110px}
+select,input{max-width:100%;min-width:0;padding:8px;border:1px solid #d5e3e7;border-radius:8px}input[type=number]{width:110px}
 input[type=checkbox]{width:20px;height:20px;accent-color:#078560}
 </style>

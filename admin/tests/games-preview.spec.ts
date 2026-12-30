@@ -1,10 +1,10 @@
 import {test,expect} from '@playwright/test'
 import fs from 'node:fs'
 import {createHash} from 'node:crypto'
-test('预览已签名的星伴远征资源',async({page})=>{
+for(const folder of ['companion','singularity']) test('预览签名资源 '+folder,async({page})=>{
   await page.setViewportSize({width:1440,height:1024})
-  const raw=fs.readFileSync('../game_packs/bug_hunter/companion/manifest.json','utf8')
-  const pkg={revision:0,folder:'companion',digest:createHash('sha256').update(raw).digest('hex'),tuning:[],data:JSON.parse(raw)}
+  const raw=fs.readFileSync('../game_packs/bug_hunter/'+folder+'/manifest.json','utf8')
+  const pkg={revision:0,folder,digest:createHash('sha256').update(raw).digest('hex'),tuning:[],data:JSON.parse(raw)}
   await page.route('**/api/admin/v1',async route=>{
     const q=route.request().postDataJSON()
     if(q.action!=='games')return route.fulfill({json:{name:'test',rows:[],total:0,reportCount:0}})
@@ -23,6 +23,17 @@ test('预览已签名的星伴远征资源',async({page})=>{
   await expect(page.getByText(/掉落 星砂/)).toBeVisible()
   await expect(page.getByText(/掉落 源代码/)).toBeVisible()
   await expect(page.getByText(/首领 285 秒 · 强化 \+10/)).toBeVisible()
+  const extended=folder==='singularity'
+  const modes=page.getByRole('combobox')
+  await expect(modes).toHaveCount(extended?14:10)
+  await expect(modes.last().locator('option')).toHaveCount(extended?14:10)
+  if(extended){
+    await expect(page.getByText(/十四章版本要求游戏客户端协议 11/)).toBeVisible()
+    await expect(modes.last()).toHaveValue('14')
+    await modes.last().selectOption('11')
+    await expect(page.getByText(/机制 11 · 熔断火线/)).toHaveCount(2)
+    await modes.last().selectOption('14')
+  }
   await choose('运营邮件')
   await expect(page.getByRole('button',{name:'确认发放'})).toBeDisabled()
   await choose('角色与技能')

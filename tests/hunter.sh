@@ -364,7 +364,57 @@ assert new["parts"]==8 and new["bag"][0]["affix"]!=0
 query("UPDATE bh_season SET payload=JSON_SET(payload,'$.bag',JSON_ARRAY()) WHERE owner_id=1")
 assert change("presetLoad",0)["code"]==412
 print("Growth OK / concurrent ascension, specialization, partners, reroll and missing presets")
-print("Cloud campaign: chapters 4..10 and end-of-run timer OK")
+assert publish("singularity",7)["current"]["revision"]==8
+assert call("alice","load",client=10,release=8)["code"]==426
+def latest(action,**args):
+    return call("alice",action,client=11,release=8,**args)
+request=latest
+old=request("load")["player"]
+assert old["cleared"]==10 and old["records"]==[100]*10+[0]*4 and old["season"]["stars"]==1
+assert send("stage",value=11,tier=0)["code"]==100 and send("start")["code"]==412
+items=[dict(id=i+1,slot=i,quality=2,on=True,plus=13,lock=False,affix=0) for i in range(2)]
+query("UPDATE bh_season SET payload=JSON_SET(payload,'$.bag',CAST('"+json.dumps(items)+"' AS JSON)) WHERE owner_id=1")
+for chapter,duration in enumerate([290,295,300,310],11):
+    assert send("stage",value=chapter,tier=0)["code"]==100
+    started=send("start")["player"]
+    query("UPDATE bh_player SET started_ms=started_ms-400000 WHERE owner_id=1")
+    final=dict(params,rev=started["rev"],ticket=started["season"]["ticket"],seconds=duration+12,kills=710,elites=3,drops=[2,3,2,1,1,3])
+    assert request("finish",**dict(final,seconds=duration-1))["code"]==412
+    done=request("finish",**final)
+    assert done["code"]==100 and done==request("finish",**final),done
+    saved=request("load")["player"]
+    assert saved["cleared"]==chapter and saved["records"][chapter-1]==100 and saved["season"]["mats"][str(chapter)]>0
+for key,value in [("mechanic",15),("reinforce",17),("slot",7)]:
+    assert ops("tune",head=8,tuning=[dict(group="stages",key=key,index=13,value=value)])["code"]==400
+assert ops("rollback",head=8,revision=7)["current"]["revision"]==9
+downgraded=call("alice","load",client=10,release=9)["player"]
+assert downgraded["cleared"]==10 and len(downgraded["records"])==10 and 1<=downgraded["stage"]<=10
+assert ops("rollback",head=9,revision=8)["current"]["revision"]==10
+restored=call("alice","load",client=11,release=10)["player"]
+for field in ("cleared","records","gold","items"):
+    assert restored[field]==saved[field],field
+for field in ("mats","bag","pet","stars","best"):
+    assert restored["season"][field]==saved["season"][field],field
+# Optionally replay actual Godot --campaign metrics through the same settlement path.
+import os
+if os.getenv("HUNTER_CAMPAIGN_LOG"):
+    request=lambda action,**kw: call("alice",action,client=11,release=10,**kw)
+    seen=set()
+    with open(os.environ["HUNTER_CAMPAIGN_LOG"]) as runs:
+        for line in runs:
+            if not line.startswith("CAMPAIGN ["):continue
+            chapter,tier,outcome,seconds,kills,elites,drops,_,_=json.loads(line.split(" ",1)[1])
+            assert outcome=="victory" and (chapter,tier) not in seen
+            assert send("stage",value=chapter,tier=tier)["code"]==100,(chapter,tier)
+            started=send("start")["player"]
+            query("UPDATE bh_player SET started_ms=started_ms-400000 WHERE owner_id=1")
+            final=dict(params,rev=started["rev"],ticket=started["season"]["ticket"],seconds=int(seconds),kills=kills,elites=elites,drops=drops)
+            done=request("finish",**final)
+            assert done["code"]==100,(chapter,tier,done["code"])
+            seen.add((chapter,tier))
+    assert seen=={(c,t) for c in range(1,15) for t in range(3)}
+    print("All 42 Godot runs settled successfully")
+print("Cloud campaign: chapters 4..14 and end-of-run timer OK")
 print("Companion: pinned time, unlock, pet costs, concurrency and gear OK")
 print("Hunter integration OK / publish, tune, entitlement, pinned settlement, rollback OK")
 PY

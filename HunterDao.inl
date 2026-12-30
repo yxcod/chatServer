@@ -76,6 +76,8 @@ void hunter(Db& db,const Command& c,Result& out) {
     const bool companion=season && data["companion"].asInt()==1;
     if(companion && p.cleared>=1 && !s["pet"].asInt())s["pet"]=1;
     if(season && p.cleared>=3)h.orders.push_back({id,"",5});
+    // Rollback can hide the selected chapter. Preserve all higher records.
+    if(season && ext.stage>chapters){s["tier"]=0;s["mode"]=0;}
     const int mode=season?s["mode"].asInt():0;
     const int tier=season?s["tier"].asInt():0;
     auto heroSku=[&](int i){return live?data["heroes"][i]["sku"].asInt():i;};

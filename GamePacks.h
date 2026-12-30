@@ -86,6 +86,9 @@ inline void array(const Value& v,unsigned low,unsigned high){
 }
 inline void validateHunter(const Value& d){
     const auto &heroes=d["heroes"],&stages=d["stages"],&goods=d["goods"],&enemies=d["enemies"];
+    const bool extended=stages.size()>10;
+    if(extended)need(stages.size()==14 && enemies.size()>=17 && d["season"].asInt()==8 &&
+                     d["companion"].asInt()==1 && d["minClient"].asInt()>=11);
     if(d["season"].asInt()==8){
         need(d["minClient"].asInt()>=8 && stages.size()>=7 && heroes.size()>=6 && goods.size()>=6);
         need(heroes[4]["sku"].asInt()==5 && !goods[4]["active"].asBool());
@@ -93,10 +96,10 @@ inline void validateHunter(const Value& d){
         if(companion)need(d["minClient"].asInt()>=9 && stages.size()>=10);
         int last=180,required=0,index=0;
         for(auto& s:stages){
-            num(s["slot"],0,6);title(s["material"],18);num(s["mechanic"],1,companion?10:7);
+            num(s["slot"],0,6);title(s["material"],18);num(s["mechanic"],1,extended?14:(companion?10:7));
             if(companion){
                 ++index;
-                last=num(s["duration"],index<=7?last+5:last,index<=7?300:last);
+                last=num(s["duration"],index<=7?last+5:last,index<=7?300:(index<=10?last:310));
                 required=num(s["forge"],required,index<=3?0:30);
             }
         }
@@ -139,8 +142,8 @@ inline void validateHunter(const Value& d){
     }
     i=0;
     for(const auto& s:stages){
-        ++i;num(s["id"],i,i);title(s["name"],21);title(s["desc"],64);title(s["boss"],30);color(s["tint"]);
-        num(s["difficulty"],25,800);num(s["pace"],50,100);num(s["bonus"],0,2000);
+        ++i;num(s["id"],i,i);title(s["name"],21);title(s["desc"],extended?96:64);title(s["boss"],30);color(s["tint"]);
+        num(s["difficulty"],25,800);num(s["pace"],50,100);num(s["bonus"],0,extended?3000:2000);
         num(s["scene"],1,3);num(s["barrage"],0,16);need(num(s["reinforce"],0,enemies.size()-1)!=3);
         array(s["waves"],0,4);need(s["waves"].empty()||s["waves"].size()==4);
         for(const auto& wave:s["waves"]){
