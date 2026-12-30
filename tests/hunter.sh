@@ -414,6 +414,25 @@ if os.getenv("HUNTER_CAMPAIGN_LOG"):
             seen.add((chapter,tier))
     assert seen=={(c,t) for c in range(1,15) for t in range(3)}
     print("All 42 Godot runs settled successfully")
+assert publish("arsenal",10)["current"]["revision"]==11
+assert call("alice","load",client=11,release=11)["code"]==426
+def supply(action,**args):
+    return call("alice",action,client=12,release=11,**args)
+query("UPDATE point_wallet SET balance=1000 WHERE owner_id=1")
+for sku,price,gold,parts,chips in [(12,38,1200,0,0),(13,68,0,48,0),(14,88,0,0,12),(15,158,1800,60,12)]:
+    before=supply("load")
+    old=before["player"]
+    order=dict(value=sku,amount=price,key=("%032x"%(1000+sku)),rev=old["rev"])
+    assert supply("buy",**dict(order,amount=1))["code"]==409
+    with concurrent.futures.ThreadPoolExecutor(3) as ex:
+        replies=list(ex.map(lambda _:supply("buy",**order),range(3)))
+    assert all(reply["code"]==100 for reply in replies),replies
+    after=supply("load")
+    new=after["player"]
+    assert new["items"].count(sku)==1 and after["balance"]==before["balance"]-price
+    assert new["gold"]==old["gold"]+gold and new["chips"]==old["chips"]+chips
+    assert new["season"]["parts"]==old["season"]["parts"]+parts
+    assert supply("buy",**dict(order,key="%032x"%(2000+sku),rev=new["rev"]))["code"]==409
 print("Cloud campaign: chapters 4..14 and end-of-run timer OK")
 print("Companion: pinned time, unlock, pet costs, concurrency and gear OK")
 print("Hunter integration OK / publish, tune, entitlement, pinned settlement, rollback OK")

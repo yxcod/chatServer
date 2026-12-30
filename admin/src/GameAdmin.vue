@@ -178,6 +178,7 @@ defineExpose({load})
         <p v-if="r.mechanic">机制 {{r.mechanic}} · {{mechanisms[r.mechanic-1]}}<span v-if="r.duration"> · 首领 {{r.duration}} 秒 · 强化 +{{r.forge}} · 门与奖励时间按 180 秒基准等比延长</span></p>
         <p v-if="r.desc">{{r.desc}}</p>
         <p v-if="r.material">掉落 {{r.material}} · {{['键盘','主机','鼠标','显卡','耳机','显示器','全槽随机'][r.slot]}} · 调试 / 超频 / 崩坏</p>
+        <p v-if="tab==='goods' && r.kind==='supply'">成长补给 · 每账号限购一次 · 金币 ×{{ r.gold }} / 强化零件 ×{{ r.parts }} / 芯片 ×{{ r.chips }}</p>
         <p v-if="tab==='goods' && data.season===8 && r.id===5">第三章通关解锁，不参与出售</p>
         <p v-if="r.powers?.length">{{r.powers.map((p:any)=>(skills[p.type]||p.type)+' × '+p.value).join(' · ')}}</p>
         <div class="strip">

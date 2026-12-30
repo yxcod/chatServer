@@ -112,7 +112,15 @@ inline void validateHunter(const Value& d){
     for(const auto& g:goods){
         ++i;num(g["id"],i,i);title(g["name"],24);num(g["price"],1,1000000);
         need(g["active"].isBool());
-        auto k=title(g["kind"]);need(k=="hero"||k=="trail");
+        auto k=title(g["kind"]);need(k=="hero"||k=="trail"||k=="supply");
+        if(k=="supply"){
+            need(extended && i>=12 && d["minClient"].asInt()>=12);
+            color(g["tint"]);
+            title(g["tag"],12);
+            need(g["sub"]=="growth" || g["sub"]=="bundle");
+            int gold=num(g["gold"],0,10000), parts=num(g["parts"],0,300), chips=num(g["chips"],0,100);
+            need(gold+parts+chips>0);
+        }
         if(k=="hero")actors.insert(i);
         if(i==3)need(k=="trail");
         if(i>3 && k=="trail")color(g["tint"]);

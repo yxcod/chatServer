@@ -81,7 +81,7 @@ Report run(Db& db,const Request& q){
                     for(auto key:{"goods","heroes","stages","enemies"}){
                         need(data[key].size()>=old[key].size(),409);
                         for(unsigned i=0;i<old[key].size();++i)
-                            for(auto attr:{"name","sku","kind"})if(old[key][i].isMember(attr))
+                            for(auto attr:{"name","sku","kind","gold","parts","chips"})if(old[key][i].isMember(attr))
                                 need(old[key][i][attr]==data[key][i][attr],409);
                     }
                 }

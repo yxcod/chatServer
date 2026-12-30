@@ -124,6 +124,18 @@ void hunter(Db& db,const Command& c,Result& out) {
         if(!previous.empty()) check(previous==to_string(v),409);
         else {
             check(cmd.rev==p.rev && !owns(v) && product.active && c.amount==product.price,409);
+            // Only the signed live catalog defines grants. Covered by the same
+            // wallet lock, unique purchase and profile revision as the debit.
+            if(live && data["goods"][v-1]["kind"]=="supply"){
+                const auto& grant=data["goods"][v-1];
+                const int parts=s["parts"].asInt();
+                check(season && cmd.client>=12 && p.gold<2000000000-grant["gold"].asInt() &&
+                      p.chips<2000000000-grant["chips"].asInt() && parts>=0 &&
+                      parts<2000000000-grant["parts"].asInt(),409);
+                p.gold+=grant["gold"].asInt();
+                p.chips+=grant["chips"].asInt();
+                s["parts"]=parts+grant["parts"].asInt();
+            }
             post(db,id,"deduct",-product.price,"",c.key,string(u8"消灭 BUG · ")+product.name,now);
             string entry=one(db,"SELECT LAST_INSERT_ID()");
             if(v>3){

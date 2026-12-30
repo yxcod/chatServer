@@ -67,3 +67,7 @@ python3 tools/sign_game.py game_packs/bug_hunter/rebalance
 - 新游戏使用唯一 game 标识和独立目录，例如 game_packs/puzzle/v1。清单包含 game、title、label、version、schema、minClient、files 和本游戏需要的数据字段。按同一流程签名。管理中心自动识别目录，为它提供独立的预览、发布、版本恢复和资源下载。
 - GameOps.cpp、GameOpsDao.inl、GameOpsService.inl 负责公共协议，GameRelease.inl 供业务事务读取版本。管理中心入口在 admin/src/GameAdmin.vue。Godot 复用 game_content.gd，独立适配器参考 patcher.gd。新游戏需接入自己的数据校验、玩法、存档、调参界面、排行榜和交易逻辑。不要直接复用消灭 BUG 的 bh: 流水前缀。
 - 当前对局校验时长、进度、击杀和掉落边界，仍有客户端上报数据。未接入服务端复算前，不宜把排行榜用于发放高价值奖励。
+
+### 星核补给 arsenal v6
+先在隔离 MySQL 执行 tests/hunter.sh。更新 ChatServer 和管理中心，确保全信内置游戏客户端 12 已覆盖目标用户，再将已签名的 arsenal 整目录复制至 game_packs/bug_hunter 下。保留旧包。在线游戏重新扫描、预览 v6，核对 12–15 号商品价格与材料，再发布。旧客户端将提示更新。沿用 game_purchase 和 bh_season，无新 SQL。
+每个账号每款补给只能购买一次，服务器按签名清单发放，后台仅可调价、上下架。关闭销售优先下架，勿复用旧商品编号。回滚不会撤销已发的材料或退还星贝。
