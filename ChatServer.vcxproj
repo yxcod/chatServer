@@ -355,6 +355,7 @@
     <ClInclude Include="GamePacks.h" />
     <ClInclude Include="GameTrust.h" />
     <ClInclude Include="SqlAccess.inl" />
+    <ClInclude Include="PointPosting.inl" />
     <ClInclude Include="GameRelease.inl" />
     <ClInclude Include="GameOpsDao.inl" />
     <ClInclude Include="GameOpsService.inl" />

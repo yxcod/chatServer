@@ -126,8 +126,106 @@ void uniqueName(Db& db,const Entry& f,const string& parent,const string& name){
 Number usage(Db& db,const string& actor) {
     return std::stoll(one(db,"SELECT COALESCE(SUM(bytes_total),0) FROM qx_drive WHERE owner_name=? AND state<>'purging'",{actor}));
 }
+constexpr Number gib=1024LL*1024*1024;
+constexpr Number maxExtra=10240;
+
+struct CapacityDao {
+    static Number extra(Db& db,const string& actor) {
+        return std::stoll(one(db,"SELECT COALESCE(SUM(capacity_gb),0) FROM qx_drive_order "
+            "WHERE owner_id=(SELECT id FROM login WHERE userAccount=?)",{actor}));
+    }
+    static std::vector<DriveProductModel> products(Db& db,bool admin,Number sku=0) {
+        std::vector<DriveProductModel> result;
+        const string query="SELECT sku,title,capacity_gb,price,listed,revision,changed_ms FROM qx_drive_product ";
+        read(db,query+(sku?"WHERE sku=? FOR UPDATE":admin?"ORDER BY sku DESC":"WHERE listed=1 ORDER BY capacity_gb,price,sku"),
+             sku?Args{to_string(sku)}:Args{},[&](Row& r){
+            result.push_back({r.getInt64(1),col(r,2),r.getInt64(3),r.getInt64(4),
+                              r.getInt64(5)!=0,r.getInt64(6),r.getInt64(7)});
+        });
+        return result;
+    }
+    static void save(Db& db,DriveProductModel& p,const string& admin) {
+        Args args{p.title,to_string(p.gb),to_string(p.price),p.listed?"1":"0",to_string(p.changed)};
+        check(one(db,"SELECT 1 FROM qx_drive_product WHERE title=? AND sku<>?",{p.title,to_string(p.sku)}).empty(),409);
+        if(p.sku){
+            args.push_back(to_string(p.sku));args.push_back(to_string(p.revision));
+            check(write(db,"UPDATE qx_drive_product SET title=?,capacity_gb=?,price=?,listed=?,changed_ms=?,"
+                "revision=revision+1 WHERE sku=? AND revision=?",args)==1,409);
+        }else{
+            check(write(db,"INSERT INTO qx_drive_product(title,capacity_gb,price,listed,changed_ms) VALUES(?,?,?,?,?)",args)==1,500);
+            p.sku=std::stoll(one(db,"SELECT LAST_INSERT_ID()"));
+        }
+        check(write(db,"INSERT INTO admin_event(at_ms,kind,actor,account,reason) VALUES(?,?,?,?,?)",
+            {to_string(p.changed),"driveProduct",admin,"",to_string(p.sku)+" "+p.title+" +"+to_string(p.gb)+
+             "GB / "+to_string(p.price)+(p.listed?" ON":" OFF")})==1,500);
+    }
+    static void order(Db& db,const DriveOrderModel& o) {
+        check(write(db,"INSERT INTO qx_drive_order(entry_id,owner_id,sku,revision,title,capacity_gb,price,before_gb,created_ms) "
+             "VALUES(?,?,?,?,?,?,?,?,?)",{o.entry,o.owner,to_string(o.sku),to_string(o.revision),o.title,
+             to_string(o.gb),to_string(o.price),to_string(o.before),to_string(o.created)})==1,500);
+    }
+};
+
+V catalog(Db& db,bool admin) {
+    V out;out["code"]=100;out["products"]=V(Json::arrayValue);
+    for(const auto& p:CapacityDao::products(db,admin)){
+        V row;row["sku"]=Json::Int64(p.sku);row["name"]=p.title;row["gb"]=Json::Int64(p.gb);
+        row["price"]=Json::Int64(p.price);row["listed"]=p.listed;
+        row["revision"]=Json::Int64(p.revision);row["changed"]=Json::Int64(p.changed);
+        out["products"].append(row);
+    }
+    return out;
+}
+Number integer(const V& b,const char* key,Number low,Number high){
+    const auto& n=b[key];
+    check(n.isIntegral() && n.isInt64() && n.asInt64()>=low && n.asInt64()<=high,400);
+    return n.asInt64();
+}
+
+#include "PointPosting.inl"
+
+// The caller holds the canonical account lock. Price and size always come
+// from the locked product. A retry after a lost response returns current state.
+V capacityShop(Db& db,const V& b,const string& actor,bool buy,Number now){
+    const auto owner=one(db,"SELECT id FROM login WHERE userAccount=?",{actor});
+    check(!owner.empty());
+    auto extra=CapacityDao::extra(db,actor);
+    if(buy){
+        const auto sku=integer(b,"sku",1,4294967295LL);
+        const auto revision=integer(b,"revision",1,4294967295LL);
+        const auto before=integer(b,"beforeGB",0,maxExtra);
+        const auto key=field(b,"request",64);
+        check(transfer::digestValid(key),400);
+        const auto request="drive:"+key;
+        const auto entry=one(db,"SELECT id FROM point_entry WHERE owner_id=? AND request_key=?",{owner,request});
+        if(!entry.empty()){
+            check(!one(db,"SELECT 1 FROM qx_drive_order WHERE entry_id=? AND owner_id=? AND sku=? AND revision=? AND before_gb=?",
+                 {entry,owner,to_string(sku),to_string(revision),to_string(before)}).empty(),409);
+        }else{
+            check(extra==before,409);
+            auto products=CapacityDao::products(db,false,sku);
+            check(products.size()==1,409);
+            const auto& p=products.front();
+            check(p.listed && p.revision==revision,409);
+            check(p.price>=1 && p.price<=1000000 && p.gb>=1 && p.gb<=1024,400);
+            check(extra+p.gb<=maxExtra,454);
+            post(db,owner,"deduct",-static_cast<int>(p.price),"",request,
+                 u8"私人云盘扩容 +"+to_string(p.gb)+" GB · "+p.title,now);
+            CapacityDao::order(db,{one(db,"SELECT LAST_INSERT_ID()"),owner,p.sku,p.revision,p.title,p.gb,p.price,extra,now});
+            extra+=p.gb;
+        }
+    }
+    V out=catalog(db,false);
+    const auto balance=one(db,"SELECT balance FROM point_wallet WHERE owner_id=?",{owner});
+    out["balance"]=Json::Int64(balance.empty()?0:std::stoll(balance));
+    out["extraGB"]=Json::Int64(extra);
+    out["maxExtraGB"]=Json::Int64(maxExtra);
+    out["quota"]=Json::Int64(quota+extra*gib);
+    return out;
+}
+
 void reserve(Db& db,const string& actor,Number size) {
-    check(size<=quota-usage(db,actor),452);
+    check(size<=quota+CapacityDao::extra(db,actor)*gib-usage(db,actor),452);
     check(std::stoll(one(db,"SELECT COUNT(*) FROM qx_drive WHERE owner_name=?",{actor}))<20000,453);
 }
 void parentOK(Db& db,const string& actor,string parent,const string& exclude={}) {
@@ -289,8 +387,13 @@ V run(Db& db,const V& b,const string& principal,const string& ticket,const strin
     if(op.rfind("lock",0)==0) return lockAction(db,actor,op,b,session,now);
     if(op!="view") requireGrant(db,actor,ticket);
     V out;out["code"]=100;
+    if(op=="capacityBuy" || op=="capacityShop"){
+        if(op=="capacityBuy") check(!session.empty() && session==one(db,
+            "SELECT sessionVersion FROM login WHERE userAccount=?",{actor}),401);
+        return capacityShop(db,b,actor,op=="capacityBuy",now);
+    }
     if(op=="list") {
-        out["quota"]=Json::Int64(quota);out["used"]=Json::Int64(usage(db,actor));
+        out["quota"]=Json::Int64(quota+CapacityDao::extra(db,actor)*gib);out["used"]=Json::Int64(usage(db,actor));
         auto& a=out["items"];a=V(Json::arrayValue);
         auto rows=DriveDao::files(db,"owner_name=? AND state<>'purging' AND id>? ORDER BY id LIMIT 301",
             {actor,field(b,"after",32,true)});
@@ -406,6 +509,25 @@ V run(Db& db,const V& b,const string& principal,const string& ticket,const strin
     throw 400;
 }
 }
+Json::Value Service::manageProducts(const V& b,const string& admin) {
+    check(!admin.empty());
+    auto op=field(b,"op",16);
+    check(op=="list" || op=="save",400);
+    auto db=DatabaseConnectionPool::instance().acquire();
+    db->setAutoCommit(false);
+    if(op=="save"){
+        auto name=field(b,"name",64);
+        check(name.find_first_of("\r\n\t")==string::npos && name.front()!=' ' && name.back()!=' ' && b["listed"].isBool(),400);
+        DriveProductModel p{integer(b,"sku",0,4294967295LL),name,integer(b,"gb",1,1024),
+             integer(b,"price",1,1000000),b["listed"].asBool(),integer(b,"revision",0,4294967295LL),clockMs(*db)};
+        check((p.sku==0)==(p.revision==0),400);
+        CapacityDao::save(*db,p,admin);
+    }
+    auto out=catalog(*db,true);
+    db->commit();
+    return out;
+}
+
 Json::Value Service::handle(const V& b,const string& actor,const string& ticket,const string& session) {
     auto db=DatabaseConnectionPool::instance().acquire();
     db->setAutoCommit(false);

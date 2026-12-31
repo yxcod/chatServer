@@ -18,17 +18,7 @@ namespace {
 #include "SqlAccess.inl"
 void check(bool ok, int code=403) { if (!ok) throw code; }
 
-// Every credit/debit uses the same locked wallet and immutable entry in one transaction.
-void post(Db& db, const string& owner, const string& kind, int delta,
-          const string& gift, const string& key, const string& note, Number now) {
-    write(db,"INSERT INTO point_wallet(owner_id) VALUES(?) ON DUPLICATE KEY UPDATE balance=balance",{owner});
-    check(write(db,"UPDATE point_wallet SET balance=balance+CAST(? AS SIGNED) "
-                   "WHERE owner_id=? AND balance+CAST(? AS SIGNED)>=0",
-                {to_string(delta),owner,to_string(delta)})==1,422);
-    check(write(db,"INSERT INTO point_entry(owner_id,kind,delta,balance_after,gift_id,request_key,note,created_ms) "
-                   "SELECT owner_id,?,?,balance,NULLIF(?,''),NULLIF(?,''),?,? FROM point_wallet WHERE owner_id=?",
-                {kind,to_string(delta),gift,key,note,to_string(now),owner})==1,500);
-}
+#include "PointPosting.inl"
 PointGiftModel loadGift(Db& db, const string& id, bool lock) {
     PointGiftModel g;
     read(db,string("SELECT id,sender,recipient,group_id,mode,total,remaining,shares,available,state,note,"
@@ -202,7 +192,7 @@ void history(Db& db, const Command& c, Result& out) {
     if (!c.before.empty()) { where+=" AND e.id<CAST(? AS UNSIGNED)"; args.push_back(c.before); }
     if (c.filter=="in") where+=" AND e.delta>0";
     if (c.filter=="out") where+=" AND e.delta<0";
-    read(db,"SELECT e.id,IF(e.request_key LIKE 'shop:%' OR e.request_key LIKE 'bh:%','shop',e.kind),e.delta,e.balance_after,e.gift_id,e.note,e.created_ms,g.state,g.mode,"
+    read(db,"SELECT e.id,IF(e.request_key LIKE 'shop:%' OR e.request_key LIKE 'bh:%' OR e.request_key LIKE 'drive:%','shop',e.kind),e.delta,e.balance_after,e.gift_id,e.note,e.created_ms,g.state,g.mode,"
             "COALESCE(NULLIF(u.nickName,''),l.userAccount,''),gc.groupName FROM point_entry e "
             "LEFT JOIN point_gift g ON g.id=e.gift_id "
             "LEFT JOIN groupChat gc ON gc.groupId=g.group_id "

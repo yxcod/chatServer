@@ -2,6 +2,19 @@
 #include <string>
 #include <cstdint>
 namespace drive {
+struct DriveProductModel {
+    std::int64_t sku;
+    std::string title;
+    std::int64_t gb, price;
+    bool listed;
+    std::int64_t revision, changed;
+};
+struct DriveOrderModel {
+    std::string entry, owner;
+    std::int64_t sku, revision;
+    std::string title;
+    std::int64_t gb, price, before, created;
+};
 struct DriveLockModel {
     std::string owner, salt, hash;
     std::int64_t failures;

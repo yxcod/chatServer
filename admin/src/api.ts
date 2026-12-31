@@ -130,6 +130,7 @@ export const labels: Record<string, string> = {
   mediaReady: '媒体写入恢复',
   grant: '官网分发',
   deduct: '官网扣除',
+  driveProduct: '云盘扩容商品变更',
   shopSave: '编辑商城商品',
   shopToggle: '商城商品上下架',
   safetyStart: '开启安全模式',

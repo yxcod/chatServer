@@ -5,7 +5,7 @@ set -eu
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-cp EncryptUtil.h Drive*.h LargeTransfer.h AccessPolicy.h MediaStorage.h "$tmp"
+cp PointPosting.inl EncryptUtil.h Drive*.h LargeTransfer.h AccessPolicy.h MediaStorage.h "$tmp"
 sed 's/media::storage()/media::fakeStorage()/g; /^#include <drogon/d; /^#include <jdbc/d' DriveService.cpp > "$tmp/drive.cpp"
 cat > "$tmp/DatabaseConnectionPool.h" <<'CPP'
 #include <sqlite3.h>
@@ -35,6 +35,8 @@ struct ResultSet {
 struct PreparedStatement {
     sqlite3_stmt* stmt=nullptr;
     PreparedStatement(string q){
+        if(q=="SELECT LAST_INSERT_ID()")q="SELECT last_insert_rowid()";
+        if(q.find("INSERT INTO point_wallet")==0)q="INSERT OR IGNORE INTO point_wallet(owner_id) VALUES(?)";
         if(q.find("UNIX_TIMESTAMP")!=string::npos) q="SELECT "+std::to_string(nowMs);
         if(q.find("DELETE FROM qx_drive_share WHERE expires_ms")==0)q.resize(q.find(" LIMIT"));
         if(auto i=q.find(" FOR ");i!=string::npos)q.resize(i);
@@ -82,6 +84,11 @@ ALTER TABLE login ADD COLUMN sessionVersion INTEGER DEFAULT 1;
 ALTER TABLE login ADD COLUMN password TEXT;
 ALTER TABLE login ADD COLUMN salt TEXT DEFAULT 'salt';
 CREATE TABLE qx_drive_lock(owner_name TEXT PRIMARY KEY,pattern_salt TEXT,pattern_hash TEXT,failures INTEGER,grant_hash TEXT,expires_ms INTEGER);
+CREATE TABLE qx_drive_product(sku INTEGER PRIMARY KEY,title TEXT UNIQUE,capacity_gb INTEGER,price INTEGER,listed INTEGER,revision INTEGER DEFAULT 1,changed_ms INTEGER);
+CREATE TABLE qx_drive_order(entry_id INTEGER PRIMARY KEY,owner_id INTEGER,sku INTEGER,revision INTEGER,title TEXT,capacity_gb INTEGER,price INTEGER,before_gb INTEGER,created_ms INTEGER,UNIQUE(owner_id,before_gb));
+CREATE TABLE point_wallet(owner_id INTEGER PRIMARY KEY,balance INTEGER DEFAULT 0);
+CREATE TABLE point_entry(id INTEGER PRIMARY KEY,owner_id INTEGER,kind TEXT,delta INTEGER,balance_after INTEGER,gift_id INTEGER,request_key TEXT,note TEXT,created_ms INTEGER,UNIQUE(owner_id,request_key));
+CREATE TABLE admin_event(at_ms INTEGER,kind TEXT,actor TEXT,account TEXT,reason TEXT);
 CREATE TABLE friendrelation(fromUserId TEXT,toUserId TEXT,status INTEGER);
 INSERT INTO friendrelation VALUES('a','b',1),('a','c',1);
 CREATE TABLE userBlock(blockerUserName TEXT,blockedUserName TEXT);
@@ -170,6 +177,8 @@ CREATE TABLE qx_drive_share(token TEXT PRIMARY KEY,entry_id TEXT,sender TEXT,aud
     l["pattern"]="0125";
     assert(D::handle(l,"a","","1")["enabled"].asBool());
     call("a","list",J(),423);
+    call("a","capacityShop",J(),423);
+    call("a","capacityBuy",J(),423);
     try{D::upload(q,"a","");assert(false);}catch(int e){assert(e==423);}
     try{D::download("a",string(32,'a'),"");assert(false);}catch(int e){assert(e==423);}
     l["op"]="lockVerify";
@@ -191,6 +200,47 @@ CREATE TABLE qx_drive_share(token TEXT PRIMARY KEY,entry_id TEXT,sender TEXT,aud
     l["op"]="lockVerify";assert(D::handle(l,"a","","2")["code"]==100);
     l["op"]="lockDisable";assert(!D::handle(l,"a","","2")["enabled"].asBool());
     call("a","list");
+    J offer;offer["op"]="save";offer["sku"]=0;offer["revision"]=0;
+    offer["name"]="Extra";offer["gb"]=10;offer["price"]=120;offer["listed"]=true;
+    try { D::manageProducts(offer,"");assert(false); }catch(int e){assert(e==403);}
+    call("a","saveProduct",offer,400);
+    auto first=D::manageProducts(offer,"admin")["products"][0];
+    assert(first["sku"]==1 && first["revision"]==1);
+    J buy;buy["op"]="capacityBuy";buy["sku"]=1;buy["revision"]=1;buy["beforeGB"]=0;
+    buy["price"]=1;buy["gb"]=999;buy["request"]=transfer::hash("first purchase");
+    auto reject=[&](int code){
+        try { D::handle(buy,"a","","2");assert(false); } catch(int e){assert(e==code);}
+    };
+    reject(422);
+    assert(call("a","list")["quota"].asInt64()==drive::quota);
+    exec("INSERT INTO point_wallet VALUES(1,500)");
+    exec("CREATE TRIGGER fail_order BEFORE INSERT ON qx_drive_order BEGIN SELECT RAISE(ABORT,'rollback test'); END");
+    try{D::handle(buy,"a","","2");assert(false);}catch(const std::runtime_error&){}
+    exec("DROP TRIGGER fail_order");
+    assert(call("a","capacityShop")["balance"]==500);
+    assert(call("a","capacityShop")["extraGB"]==0);
+    auto result=D::handle(buy,"a","","2");
+    assert(result["balance"]==380 && result["extraGB"]==10);
+    assert(D::handle(buy,"a","","2")["balance"]==380);
+    assert(call("a","list")["quota"].asInt64()==drive::quota*3);
+    assert(call("b","list")["quota"].asInt64()==drive::quota);
+    buy["request"]=transfer::hash("another purchase");reject(409);
+    buy["beforeGB"]=10;
+    offer["sku"]=1;offer["revision"]=1;offer["price"]=150;offer["gb"]=15;
+    D::manageProducts(offer,"admin");reject(409);
+    try{D::manageProducts(offer,"admin");assert(false);}catch(int e){assert(e==409);}
+    buy["revision"]=2;
+    result=D::handle(buy,"a","","2");
+    assert(result["balance"]==230 && result["extraGB"]==25);
+    offer["revision"]=2;offer["listed"]=false;
+    D::manageProducts(offer,"admin");
+    assert(call("a","capacityShop")["products"].empty());
+    buy["beforeGB"]=25;buy["request"]=transfer::hash("offline");reject(409);
+    assert(call("a","list")["quota"].asInt64()==drive::quota*6);
+    assert(call("a","capacityShop")["balance"]==230);
+    exec("INSERT INTO qx_drive SELECT 'full', 'a','','file','f','digest',5368709120,'ready',0,'full',0,0");
+    q["parent"]="";q["request"]=transfer::hash("extra upload");q["op"]="status";
+    D::upload(q,"a","");
     std::cout<<"drive: OK\n";
 }
 CPP

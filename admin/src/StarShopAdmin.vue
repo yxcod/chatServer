@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DriveProducts from './DriveProducts.vue'
 import { ref, onMounted } from 'vue'
 import { request, date, ApiError } from './api'
 
@@ -119,7 +120,7 @@ const effectEmojis: Record<string, string> = {
 
 const emit = defineEmits<{ failed: [e: unknown] }>()
 
-const activeTab = ref<'suites' | 'effects'>('suites')
+const activeTab = ref<'suites' | 'effects' | 'drive'>('suites')
 const suites = ref<SuiteRow[]>([])
 const effects = ref<EffectRow[]>([])
 const packs = ref<ScannedPack[]>([])
@@ -530,8 +531,10 @@ onMounted(load)
       <button :class="['tab-btn', { active: activeTab === 'effects' }]" @click="activeTab = 'effects'">
         特效表情（{{ effects.length }}）
       </button>
+      <button :class="['tab-btn', { active: activeTab === 'drive' }]" @click="activeTab = 'drive'">云盘扩容</button>
     </div>
-
+    <DriveProducts v-if="activeTab === 'drive'" @failed="handleErr" />
+    <template v-else>
     <div class="toolbar">
       <div class="shop-tip" v-if="activeTab === 'suites'">
         在此新增或编辑的套装将直接写入数据库，<strong>无需重编后端或执行 SQL</strong>，用户刷新星贝商城即可免发版热加载并购买。
@@ -922,12 +925,13 @@ onMounted(load)
         </footer>
       </form>
     </div>
+    </template>
   </div>
 </template>
 
 <style scoped>
 .shop-admin { display: flex; flex-direction: column; gap: 14px; }
-.tab-bar { display: flex; gap: 8px; }
+.tab-bar { display: flex; flex-wrap: wrap; gap: 8px; }
 .tab-btn {
   padding: 8px 16px; border-radius: 10px; border: 1px solid var(--border);
   background: var(--surface, #fff); color: var(--muted); font-size: 13.5px; font-weight: 600; cursor: pointer;

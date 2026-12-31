@@ -471,6 +471,10 @@ void handle(const Value &q, const std::string &cookie, const Callback &cb)
             return reply(cb, 200, out);
         }
     }
+    if (action == "driveProducts") {
+        if (safety.phase != 0) throw 423;
+        return reply(cb,200,drive::Service::manageProducts(q,owner));
+    }
     if (action == "games") {
         if (safety.phase != 0) throw 423;
         return reply(cb,200,livegames::handle(q,owner));

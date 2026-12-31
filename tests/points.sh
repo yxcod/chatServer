@@ -32,6 +32,8 @@ INSERT INTO groupMember SELECT 1,userAccount,0,0,1 FROM login WHERE id<>15;
 SQL
 db "$schema" -e "ALTER TABLE login ADD password VARCHAR(60), ADD salt VARCHAR(60); ALTER TABLE groupChat ADD creatorId VARCHAR(50), ADD groupName VARCHAR(60);"
 db "$schema" < sql/admin_phase1.sql
+db "$schema" < sql/drive.sql
+db "$schema" < sql/drive_lock.sql
 db "$schema" < sql/points.sql
 db "$schema" < sql/points.sql
 db "$schema" < sql/system_notice.sql
@@ -39,7 +41,7 @@ db "$schema" < sql/system_notice.sql
 db "$schema" -e "ALTER TABLE groupMember ADD quitTime BIGINT"
 db "$schema" < sql/star_shop.sql
 db "$schema" < sql/star_shop.sql
-cp GroupMemberDao.* GroupMemberModel.h SystemNotice* AccountDeletionDao.* PointsDao.* PointsService.* PointsModel.h HunterModel.h HunterDao.inl HunterService.inl SqlAccess.inl GameRelease.inl GameOpsModel.h GamePacks.h GameTrust.h ThemePackStore.h EffectPackStore.h EncryptUtil.h AccessPolicy.h "$tmp"
+cp GroupMemberDao.* GroupMemberModel.h SystemNotice* AccountDeletionDao.* PointsDao.* PointPosting.inl PointsService.* PointsModel.h HunterModel.h HunterDao.inl HunterSeason.inl HunterService.inl SqlAccess.inl GameRelease.inl GameOpsModel.h GamePacks.h GameTrust.h ThemePackStore.h EffectPackStore.h EncryptUtil.h AccessPolicy.h "$tmp"
 cat > "$tmp/DatabaseConnectionPool.h" <<'CPP'
 #pragma once
 #include <jdbc/mysql_driver.h>

@@ -9,6 +9,7 @@ struct Service {
     static Json::Value handle(const Json::Value&,const std::string&,const std::string& ticket={},const std::string& session={});
     static Json::Value upload(const Json::Value&,const std::string&,std::string_view,const std::string& ticket={});
     static std::filesystem::path download(const std::string&,const std::string&,const std::string&,const std::string& ticket={});
+    static Json::Value manageProducts(const Json::Value&,const std::string& admin);
     static void collect();
 };
 }
