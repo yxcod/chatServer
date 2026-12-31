@@ -433,6 +433,29 @@ for sku,price,gold,parts,chips in [(12,38,1200,0,0),(13,68,0,48,0),(14,88,0,0,12
     assert new["gold"]==old["gold"]+gold and new["chips"]==old["chips"]+chips
     assert new["season"]["parts"]==old["season"]["parts"]+parts
     assert supply("buy",**dict(order,key="%032x"%(2000+sku),rev=new["rev"]))["code"]==409
+assert publish("nova",11)["current"]["revision"]==12
+assert call("alice","load",client=12,release=12)["code"]==426
+def nova(action,**kw):
+    return call("alice",action,client=13,release=12,**kw)
+for sku,hero,price in [(16,6,1588),(17,7,2088),(18,8,2588)]:
+    before=nova("load")
+    rev=before["player"]["rev"]
+    assert before["catalog"][sku-1]["price"]==price
+    assert nova("hero",value=hero,rev=rev)["code"]==403
+    order=dict(value=sku,amount=price,key="%032x"%(3000+sku),rev=rev)
+    query(f"UPDATE point_wallet SET balance={price-1} WHERE owner_id=1")
+    assert nova("buy",**order)["code"]==422
+    query(f"UPDATE point_wallet SET balance={price} WHERE owner_id=1")
+    assert nova("buy",**dict(order,amount=1))["code"]==409
+    with concurrent.futures.ThreadPoolExecutor(3) as ex:
+        replies=list(ex.map(lambda _:nova("buy",**order),range(3)))
+    assert all(r["code"]==100 and r["balance"]==0 for r in replies)
+    owned=nova("load")["player"]
+    assert owned["items"].count(sku)==1
+    assert nova("buy",**dict(order,key="%032x"%(4000+sku),rev=owned["rev"]))["code"]==409
+    assert nova("hero",value=hero,rev=owned["rev"])["code"]==100
+    assert nova("load")["player"]["hero"]==hero
+print("Nova: entitlement, exact prices, concurrency, equip and reload OK")
 print("Cloud campaign: chapters 4..14 and end-of-run timer OK")
 print("Companion: pinned time, unlock, pet costs, concurrency and gear OK")
 print("Hunter integration OK / publish, tune, entitlement, pinned settlement, rollback OK")
