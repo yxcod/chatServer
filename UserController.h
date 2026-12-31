@@ -3,6 +3,7 @@
 #include <openssl/md5.h>
 #include <string>
 #include "UserInfoService.h"
+#include "DriveService.h"
 #include "UserLoginService.h"
 #include "AdminService.h"
 #include "PasswordRecovery.h"
@@ -75,6 +76,15 @@ public:
 		std::string userAccount = (*json)["userName"].asString();
 		std::string password = (*json)["password"].asString();
 		UserLoginService login;
+        if(json->isMember("vaultPair")){
+            Json::Value answer;
+            try{
+                if((*json)["vaultPair"]!=true||req->body().size()>4096)throw 400;
+                answer=drive::Service::pair(*json,userAccount);
+            }catch(...){answer["code"]=403;}
+            callback(HttpResponse::newHttpJsonResponse(answer));
+            return;
+        }
 		auto result = login.login(userAccount, password, (*json)["game"]=="bug_hunter");
 		consoleapp::recordLogin(userAccount, result["code"].asInt(), req->peerAddr().toIp(),
                                 req->getHeader("x-forwarded-for"));
