@@ -88,7 +88,7 @@ UserSpaceModel UserSpaceDao::getRecentGames(const std::string& ownerUserName,
     auto pooled = DatabaseConnectionPool::instance().acquire();
     std::unique_ptr<sql::PreparedStatement> statement(
         pooled->prepareStatement(
-            "SELECT recentGames FROM userSpace WHERE ownerUserName = ? LIMIT 1"));
+            "SELECT CAST(recentGames AS CHAR) AS recentGames FROM userSpace WHERE ownerUserName = ? LIMIT 1"));
     statement->setString(1, ownerUserName);
     std::unique_ptr<sql::ResultSet> result(statement->executeQuery());
     if (result->next() && !result->isNull("recentGames"))
@@ -106,7 +106,8 @@ void UserSpaceDao::recordGame(const std::string& ownerUserName,
             "INSERT INTO userSpace (ownerUserName, createdAt, updatedAt, recentGames) "
             "VALUES (?, ?, ?, JSON_OBJECT(?, CAST(? AS UNSIGNED))) "
             "ON DUPLICATE KEY UPDATE recentGames = JSON_SET("
-            "COALESCE(recentGames, JSON_OBJECT()), ?, CAST(? AS UNSIGNED))"));
+            "COALESCE(recentGames, JSON_OBJECT()), ?, GREATEST(CAST(? AS UNSIGNED), "
+            "COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(recentGames, ?)) AS UNSIGNED), 0)))"));
     statement->setString(1, ownerUserName);
     statement->setUInt64(2, now);
     statement->setUInt64(3, now);
@@ -114,6 +115,7 @@ void UserSpaceDao::recordGame(const std::string& ownerUserName,
     statement->setUInt64(5, now);
     statement->setString(6, "$." + game);
     statement->setUInt64(7, now);
+    statement->setString(8, "$." + game);
     statement->executeUpdate();
 }
 

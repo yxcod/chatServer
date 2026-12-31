@@ -19,8 +19,9 @@ public:
 
     // Only a transition invalidates an open profile. Ordinary pings just renew.
     Viewers heartbeat(const std::string& user, const std::string& id,
-                      Clock::time_point now = Clock::now())
+                      Clock::time_point now = Clock::now(), bool* started = nullptr)
     {
+        if (started) *started = false;
         const auto next = knownGame(id) ? id : std::string{};
         const auto previous = games_.find(user);
         if (previous == games_.end() && next.empty()) return {};
@@ -29,6 +30,7 @@ public:
         if (next.empty()) games_.erase(user);
         else games_[user] = {next, now + std::chrono::seconds(30)};
         if (!changed) return {};
+        if (started) *started = !next.empty();
 
         Viewers viewers;
         for (auto it = watches_.begin(); it != watches_.end();)

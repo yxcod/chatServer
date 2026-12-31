@@ -74,11 +74,14 @@ Json::Value recentGameIds(const std::string& owner, const std::string& viewer)
             || !times.isObject()) return games;
         auto ids = times.getMemberNames();
         ids.erase(std::remove_if(ids.begin(), ids.end(), [&](const std::string& id) {
-            return !GamePresence::knownGame(id) || !times[id].isUInt64();
+            return !GamePresence::knownGame(id) || readUInt64(times[id]) == 0;
         }), ids.end());
         std::sort(ids.begin(), ids.end(), [&](const std::string& a, const std::string& b) {
-            return times[a].asUInt64() > times[b].asUInt64();
+            const auto left = readUInt64(times[a]);
+            const auto right = readUInt64(times[b]);
+            return left == right ? a < b : left > right;
         });
+        if (ids.size() > 4) ids.resize(4);
         for (const auto& id : ids) games.append(id);
     }
     catch (const std::exception& error)

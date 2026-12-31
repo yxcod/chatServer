@@ -11,6 +11,8 @@
 #include "FriendRelationDao.h"
 #include "GameRoomService.h"
 #include "GamePresence.h"
+#include "UserSpaceDao.h"
+#include <iostream>
 #include "GameUdpService.h"
 #include "Arena.h"
 #include <drogon/utils/Utilities.h>
@@ -1100,6 +1102,7 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
         const auto game = jsonMsg["playingGame"].isString()
             ? jsonMsg["playingGame"].asString() : std::string{};
         GamePresence::Viewers viewers;
+        bool started = false;
         {
             std::lock_guard<std::mutex> lock(connMutex);
             const auto it = onlineUsers.find(authenticatedUser);
@@ -1107,7 +1110,21 @@ void ChatWSServer::handleNewMessage(const WebSocketConnectionPtr& conn,
             HeartbeatManager::GetInstance().renew(authenticatedUser);
             identity->budget->renew();
             ++single_node::stats.pings;
-            viewers = gamePresence.heartbeat(authenticatedUser, game);
+            viewers = gamePresence.heartbeat(authenticatedUser, game, GamePresence::Clock::now(), &started);
+        }
+        // Persist the first visible play even if the later exit POST never arrives.
+        // Keep database work off the socket loop and outside connMutex.
+        if (started)
+        {
+            const auto when = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            const auto key = std::hash<std::string>{}(authenticatedUser);
+            if (!single_node::chat().post(key, message.size(), [lease, user = authenticatedUser, game, when] {
+                try { UserSpaceDao().recordGame(user, game, when); }
+                catch (const std::exception& error) {
+                    std::cerr << "Record game start failed: " << error.what() << '\n';
+                }
+            })) ++single_node::stats.busy;
         }
         refreshProfiles(viewers, authenticatedUser);
         return;
