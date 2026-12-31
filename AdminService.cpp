@@ -26,6 +26,7 @@
 #include "SystemNoticeService.h"
 #include "PlanService.h"
 #include "DriveService.h"
+#include <trantor/utils/ConcurrentTaskQueue.h>
 #include "ChatManageController.h"
 #include "Logger.h"
 #include <trantor/net/EventLoopThread.h>
@@ -772,15 +773,29 @@ void install()
         });
     }
     app().registerHandler("/api/drive", [](const HttpRequestPtr &req, Callback &&cb) {
-        Value data;
-        try {
-            require(req->body().size()<=32768);
-            auto b=req->getJsonObject();
-            require(b && b->isObject());
-            data=drive::Service::handle(*b,req->attributes()->get<std::string>("verified-actor"));
-        } catch(int status){data["code"]=status;}
-        catch(...){data["code"]=503; LOG_ERROR << "Drive operation unavailable";}
-        reply(cb,200,data);
+        // Bound password derivation and SQL work; retain the request's admission lease.
+        static trantor::ConcurrentTaskQueue driveWorkers(3,"drive-api");
+        static std::atomic<int> pendingDrive{0};
+        if (req->body().size()>32768 || ++pendingDrive>32) {
+            const bool large=req->body().size()>32768;
+            if (!large) --pendingDrive;
+            Value error; error["code"]=large?400:429;
+            return reply(cb,200,error);
+        }
+        driveWorkers.runTaskInQueue([req,done=std::move(cb)] {
+            Value data;
+            try {
+                auto b=req->getJsonObject();
+                require(b && b->isObject());
+                const auto actor=req->attributes()->get<std::string>("verified-actor");
+                data=drive::Service::handle(*b,actor,req->getHeader("X-Drive-Grant"),
+                    req->attributes()->get<std::string>("verified-session"));
+                if(data["code"].asInt()==440) ChatWSServer::revokeAccount(actor);
+            } catch(int status){data["code"]=status;}
+            catch(...){data["code"]=503; LOG_ERROR << "Drive operation unavailable";}
+            --pendingDrive;
+            reply(done,200,data);
+        });
     }, {Post});
     app().registerHandler("/api/plan", [](const HttpRequestPtr &req, Callback &&cb) {
         Value data;

@@ -231,5 +231,7 @@ std::optional<std::string> UserLoginService::authenticatedAccount(
     const auto payload = tokenUtil->parsePayload(*token);
     const auto account = payload.find("userId");
     if (account == payload.end() || account->second.empty()) return std::nullopt;
+    const auto version = payload.find("sessionVersion");
+    if (version != payload.end()) request->attributes()->insert("verified-session",version->second);
     return account->second;
 }

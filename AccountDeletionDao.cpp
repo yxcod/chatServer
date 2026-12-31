@@ -117,6 +117,7 @@ AccountDeletionResult AccountDeletionDao::deleteAccount(
         executeForUser(*connection,
             "DELETE FROM pushDeviceRegistration WHERE userName = ?", userName);
 
+        executeForUser(*connection,"DELETE FROM qx_drive_lock WHERE owner_name=?", userName);
         // Unlink grants in this transaction. Shared content is removed only
         // when no other account owns a copy.
         executeForUserTwice(*connection,

@@ -802,7 +802,7 @@ void FilesController::driveFile(const HttpRequestPtr& req,std::function<void(con
     HttpResponsePtr response;
     try {
         auto path=drive::Service::download(req->attributes()->get<std::string>("verified-actor"),
-            req->getParameter("id"),req->getParameter("share"));
+            req->getParameter("id"),req->getParameter("share"),req->getHeader("X-Drive-Grant"));
         if(req->getParameter("thumb")=="1"){
             if(std::filesystem::file_size(path)>64ULL*1024*1024)throw 413;
             std::ifstream input(path,std::ios::binary);
@@ -835,7 +835,7 @@ void FilesController::transferFile(const HttpRequestPtr& req,
                 for(auto key:{"request","size","name","parent","offset","op"})b[key]=req->getParameter(key);
                 b["digest"]=req->getHeader("X-File-SHA256");
                 response=HttpResponse::newHttpJsonResponse(drive::Service::upload(b,
-                    req->attributes()->get<std::string>("verified-actor"),req->body()));
+                    req->attributes()->get<std::string>("verified-actor"),req->body(),req->getHeader("X-Drive-Grant")));
             } else response=transferRequest(req);
         }
         catch (int code) { response=transferError(code); }

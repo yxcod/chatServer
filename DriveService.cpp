@@ -1,4 +1,7 @@
 #include "DriveService.h"
+#include "EncryptUtil.h"
+#include <openssl/rand.h>
+#include <openssl/evp.h>
 #include "LargeTransfer.h"
 #include "AccessPolicy.h"
 #include "DatabaseConnectionPool.h"
@@ -177,10 +180,114 @@ V describe(const Share& g) {
     v["copy"]=g.copy;v["expires"]=Json::Int64(g.expires);v["created"]=Json::Int64(g.created);
     return v;
 }
-V run(Db& db,const V& b,const string& principal) {
+struct LockDao {
+    static DriveLockModel load(Db& db,const string& owner) {
+        DriveLockModel lock{owner,"","",0,"",0};
+        read(db,"SELECT pattern_salt,pattern_hash,failures,grant_hash,expires_ms "
+             "FROM qx_drive_lock WHERE owner_name=?",{owner},[&](Row& row){
+            lock.salt=col(row,1); lock.hash=col(row,2);
+            lock.failures=row.getInt64(3); lock.grant=col(row,4); lock.expires=row.getInt64(5);
+        });
+        return lock;
+    }
+    // Caller holds the canonical login row FOR UPDATE, including first setup.
+    static void store(Db& db,const DriveLockModel& lock) {
+        write(db,"DELETE FROM qx_drive_lock WHERE owner_name=?",{lock.owner});
+        if(!lock.hash.empty() || lock.failures)
+            write(db,"INSERT INTO qx_drive_lock(owner_name,pattern_salt,pattern_hash,failures,grant_hash,expires_ms) "
+                  "VALUES(?,?,?,?,?,?)",{lock.owner,lock.salt,lock.hash,to_string(lock.failures),lock.grant,to_string(lock.expires)});
+    }
+};
+string randomHex() {
+    unsigned char bytes[16];
+    check(RAND_bytes(bytes,sizeof bytes)==1,503);
+    return transfer::hash(std::string_view(reinterpret_cast<const char*>(bytes),sizeof bytes)).substr(0,32);
+}
+string patternHash(const string& pattern,const string& salt) {
+    unsigned char key[32];
+    check(PKCS5_PBKDF2_HMAC(pattern.data(),static_cast<int>(pattern.size()),
+        reinterpret_cast<const unsigned char*>(salt.data()),static_cast<int>(salt.size()),
+        600000,EVP_sha256(),sizeof key,key)==1,503);
+    return transfer::hash(std::string_view(reinterpret_cast<const char*>(key),sizeof key));
+}
+bool sameDigest(const string& a,const string& b) {
+    return a.size()==64 && b.size()==64 && CRYPTO_memcmp(a.data(),b.data(),64)==0;
+}
+bool validPattern(const string& p) {
+    if(p.size()<4 || p.size()>9) return false;
+    bool used[9]={};
+    int prev=-1;
+    for(char c:p){
+        const int i=c-'0';
+        if(i<0 || i>8 || used[i]) return false;
+        if(prev>=0 && (prev/3+i/3)%2==0 && (prev%3+i%3)%2==0 && !used[(prev+i)/2]) return false;
+        used[i]=true; prev=i;
+    }
+    return true;
+}
+void requireGrant(Db& db,const string& actor,const string& ticket) {
+    const auto lock=LockDao::load(db,actor);
+    if(lock.hash.empty()) return;
+    check(ticket.size()==32 && lock.expires>clockMs(db) && sameDigest(lock.grant,transfer::hash(ticket+one(db,"SELECT sessionVersion FROM login WHERE userAccount=?",{actor}))),423);
+}
+
+V lockAction(Db& db,const string& actor,const string& op,const V& b,const string& session,Number now) {
+    auto lock=LockDao::load(db,actor);
+    V out; out["code"]=100; out["enabled"]=!lock.hash.empty();
+    out["remaining"]=Json::Int64(5-lock.failures);
+    if(op=="lockStatus") return out;
+    // Recheck after taking the account lock: a queued request cannot use a revoked session.
+    check(!session.empty() && session==one(db,"SELECT sessionVersion FROM login WHERE userAccount=?",{actor}),401);
+    bool ok=false;
+    if(op=="lockVerify"){
+        check(!lock.hash.empty(),409);
+        auto p=field(b,"pattern",9);
+        check(validPattern(p),400);
+        ok=sameDigest(lock.hash,patternHash(p,lock.salt));
+        if(ok){
+            auto ticket=randomHex();
+            lock.grant=transfer::hash(ticket+session);
+            lock.expires=now+30*60*1000;
+            out["ticket"]=ticket;
+        }
+    } else {
+        check(op=="lockSet" || op=="lockDisable",400);
+        const auto password=field(b,"password",1024);
+        read(db,"SELECT password,salt FROM login WHERE userAccount=?",{actor},[&](Row& row){
+            ok=sameDigest(OpenSslEncryptUtil().sha256Encrypt(password,col(row,2)),col(row,1));
+        });
+        if(ok){
+            lock={actor,"","",0,"",0};
+            if(op=="lockSet"){
+                auto p=field(b,"pattern",9);
+                check(validPattern(p),400);
+                lock.salt=randomHex();
+                lock.hash=patternHash(p,lock.salt);
+            }
+            out["enabled"]=!lock.hash.empty();
+        }
+    }
+    if(ok) lock.failures=0;
+    else {
+        out["code"]=422;
+        if(++lock.failures>=5){
+            check(write(db,"UPDATE login SET sessionVersion=sessionVersion+1 WHERE userAccount=? AND sessionVersion=?",
+                        {actor,session})==1,401);
+            lock.failures=0; lock.grant.clear(); lock.expires=0;
+            out["code"]=440;
+        }
+    }
+    LockDao::store(db,lock);
+    out["remaining"]=Json::Int64(out["code"].asInt()==440?0:5-lock.failures);
+    return out;
+}
+
+V run(Db& db,const V& b,const string& principal,const string& ticket,const string& session) {
     auto op=field(b,"op",20),id=field(b,"id",32,true),parent=field(b,"parent",32,true);
     auto actor=ownerName(db,principal,op!="list"&&op!="view"&&op!="shares");
     auto now=clockMs(db);
+    if(op.rfind("lock",0)==0) return lockAction(db,actor,op,b,session,now);
+    if(op!="view") requireGrant(db,actor,ticket);
     V out;out["code"]=100;
     if(op=="list") {
         out["quota"]=Json::Int64(quota);out["used"]=Json::Int64(usage(db,actor));
@@ -228,6 +335,7 @@ V run(Db& db,const V& b,const string& principal) {
     if(op=="view"||op=="save") {
         Share g;
         auto f=resolve(db,actor,id,field(b,"token",32),g,op=="save");
+        if(op=="view" && g.sender==actor) requireGrant(db,actor,ticket);
         if(op=="view"){out["share"]=describe(g);out["item"]=info(f);return out;}
         parentOK(db,actor,parent);
         auto prior=DriveDao::files(db,"owner_name=? AND digest=? AND state='ready' LIMIT 1",{actor,f.digest});
@@ -298,24 +406,27 @@ V run(Db& db,const V& b,const string& principal) {
     throw 400;
 }
 }
-Json::Value Service::handle(const V& b,const string& actor) {
+Json::Value Service::handle(const V& b,const string& actor,const string& ticket,const string& session) {
     auto db=DatabaseConnectionPool::instance().acquire();
     db->setAutoCommit(false);
-    auto result=run(*db,b,actor);
+    auto result=run(*db,b,actor,ticket,session);
     db->commit();return result;
 }
-media::Path Service::download(const string& actor,const string& id,const string& token) {
+media::Path Service::download(const string& actor,const string& id,const string& token,const string& ticket) {
     check(!actor.empty()&&!id.empty()&&id.size()==32&&token.size()<=32);
     auto db=DatabaseConnectionPool::instance().acquire();
     db->setAutoCommit(false);
     Share g;
-    auto f=resolve(*db,ownerName(*db,actor,false),id,token,g);
+    auto owner=ownerName(*db,actor,false);
+    if(token.empty()) requireGrant(*db,owner,ticket);
+    auto f=resolve(*db,owner,id,token,g);
+    if(!token.empty() && g.sender==owner) requireGrant(*db,owner,ticket);
     db->commit();
     auto path=media::storage().find(relative(f));
     check(!path.empty() && std::filesystem::file_size(path)==static_cast<media::Bytes>(f.bytes),503);
     return path;
 }
-Json::Value Service::upload(const V& b,const string& principal,std::string_view data) {
+Json::Value Service::upload(const V& b,const string& principal,std::string_view data,const string& ticket) {
     const auto op=field(b,"op",10),request=field(b,"request",64),digest=field(b,"digest",64);
     const auto name=title(b),parent=field(b,"parent",32,true);
     transfer::Size size=0,offset=0;
@@ -329,6 +440,7 @@ Json::Value Service::upload(const V& b,const string& principal,std::string_view 
     auto db=DatabaseConnectionPool::instance().acquire();
     db->setAutoCommit(false);
     auto actor=ownerName(*db,principal,op=="status");
+    requireGrant(*db,actor,ticket);
     auto rows=DriveDao::files(*db,"owner_name=? AND request_id=? FOR UPDATE",{actor,request});
     const auto now=clockMs(*db);
     V out;out["code"]=100;out["sha256"]=digest;

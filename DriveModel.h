@@ -2,6 +2,12 @@
 #include <string>
 #include <cstdint>
 namespace drive {
+struct DriveLockModel {
+    std::string owner, salt, hash;
+    std::int64_t failures;
+    std::string grant;
+    std::int64_t expires;
+};
 struct DriveModel {
     std::string id, owner, parent, name, object, digest;
     std::int64_t bytes;

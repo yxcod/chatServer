@@ -5,7 +5,7 @@ set -eu
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-cp Drive*.h LargeTransfer.h AccessPolicy.h MediaStorage.h "$tmp"
+cp EncryptUtil.h Drive*.h LargeTransfer.h AccessPolicy.h MediaStorage.h "$tmp"
 sed 's/media::storage()/media::fakeStorage()/g; /^#include <drogon/d; /^#include <jdbc/d' DriveService.cpp > "$tmp/drive.cpp"
 cat > "$tmp/DatabaseConnectionPool.h" <<'CPP'
 #include <sqlite3.h>
@@ -78,6 +78,10 @@ int main(){
     exec(R"(
 CREATE TABLE login(userAccount TEXT COLLATE NOCASE, id INTEGER, isBan INTEGER);
 INSERT INTO login VALUES('a',1,0),('b',2,0),('c',3,0);
+ALTER TABLE login ADD COLUMN sessionVersion INTEGER DEFAULT 1;
+ALTER TABLE login ADD COLUMN password TEXT;
+ALTER TABLE login ADD COLUMN salt TEXT DEFAULT 'salt';
+CREATE TABLE qx_drive_lock(owner_name TEXT PRIMARY KEY,pattern_salt TEXT,pattern_hash TEXT,failures INTEGER,grant_hash TEXT,expires_ms INTEGER);
 CREATE TABLE friendrelation(fromUserId TEXT,toUserId TEXT,status INTEGER);
 INSERT INTO friendrelation VALUES('a','b',1),('a','c',1);
 CREATE TABLE userBlock(blockerUserName TEXT,blockedUserName TEXT);
@@ -160,9 +164,36 @@ CREATE TABLE qx_drive_share(token TEXT PRIMARY KEY,entry_id TEXT,sender TEXT,aud
     a["ids"][0]=saved;a["action"]="trash";call("c","batch",a);
     nowMs+=31LL*86400000;D::collect();
     assert(!std::filesystem::exists(path));
+    exec(("UPDATE login SET password='"+OpenSslEncryptUtil().sha256Encrypt("example","salt")+"'").c_str());
+    J l;l["op"]="lockSet";l["password"]="example";l["pattern"]="0258";
+    try{D::handle(l,"a","","1");assert(false);}catch(int e){assert(e==400);}
+    l["pattern"]="0125";
+    assert(D::handle(l,"a","","1")["enabled"].asBool());
+    call("a","list",J(),423);
+    try{D::upload(q,"a","");assert(false);}catch(int e){assert(e==423);}
+    try{D::download("a",string(32,'a'),"");assert(false);}catch(int e){assert(e==423);}
+    l["op"]="lockVerify";
+    auto grant=D::handle(l,"a","","1")["ticket"].asString();
+    J list;list["op"]="list";
+    assert(D::handle(list,"a",grant)["code"]==100);
+    nowMs+=1800001;
+    try{D::handle(list,"a",grant);assert(false);}catch(int e){assert(e==423);}
+    l["pattern"]="0367";
+    for(int i=1;i<=5;++i){
+        auto r=D::handle(l,"a","","1");
+        assert(r["remaining"]==5-i && r["code"]==(i==5?440:422));
+    }
+    try{D::handle(list,"a",grant);assert(false);}catch(int e){assert(e==423);}
+    try{D::handle(l,"a","","1");assert(false);}catch(int e){assert(e==401);}
+    l["op"]="lockSet";l["password"]="wrong";
+    assert(D::handle(l,"a","","2")["code"]==422);
+    l["password"]="example";assert(D::handle(l,"a","","2")["code"]==100);
+    l["op"]="lockVerify";assert(D::handle(l,"a","","2")["code"]==100);
+    l["op"]="lockDisable";assert(!D::handle(l,"a","","2")["enabled"].asBool());
+    call("a","list");
     std::cout<<"drive: OK\n";
 }
 CPP
-${CXX:-c++} -std=c++17 -I/opt/homebrew/include -L/opt/homebrew/lib "$tmp/drive.cpp" MediaStorage.cpp -I"${OPENSSL_PREFIX:-/opt/homebrew/opt/openssl@3}/include" -L"${OPENSSL_PREFIX:-/opt/homebrew/opt/openssl@3}/lib" -lcrypto -ljsoncpp -lsqlite3 -o "$tmp/check"
+${CXX:-c++} -std=c++17 -I/opt/homebrew/include -L/opt/homebrew/lib "$tmp/drive.cpp" EncryptUtil.cpp MediaStorage.cpp -I"${OPENSSL_PREFIX:-/opt/homebrew/opt/openssl@3}/include" -L"${OPENSSL_PREFIX:-/opt/homebrew/opt/openssl@3}/lib" -lcrypto -ljsoncpp -lsqlite3 -o "$tmp/check"
 cd "$tmp"
 ./check
