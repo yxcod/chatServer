@@ -21,6 +21,16 @@ struct DriveLockModel {
     std::string grant;
     std::int64_t expires;
 };
+struct DriveMigrationModel {int id; bool enabled; std::string failedId,keyId;};
+struct DrivePairModel {
+    std::string owner,id,publicKey,envelope;
+    std::int64_t expires;
+    std::string session;
+};
+struct DriveVaultModel {
+    std::string owner,recovery,deviceHash,proofHash;
+    std::int64_t created;
+};
 struct DriveModel {
     std::string id, owner, parent, name, object, digest;
     std::int64_t bytes;
@@ -28,6 +38,8 @@ struct DriveModel {
     bool star;
     std::string request;
     std::int64_t created, touched;
+    std::string box{};
+    bool vault() const {return !box.empty() && box.front()=='v';}
 };
 struct DriveShareModel {
     std::string token, entry, sender, scope, target;

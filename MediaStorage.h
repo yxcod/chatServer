@@ -48,6 +48,9 @@ struct Upload {
     enum class Action { status, append, finish, cancel } action;
     std::string_view data;
     bool video;
+    std::function<bool(const Path&)> verify{};
+    std::function<bool(const Path&)> retry{};
+    bool sealed=false;
 };
 struct Receipt {
     int code;

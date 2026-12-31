@@ -34,6 +34,7 @@ db "$schema" -e "ALTER TABLE login ADD password VARCHAR(60), ADD salt VARCHAR(60
 db "$schema" < sql/admin_phase1.sql
 db "$schema" < sql/drive.sql
 db "$schema" < sql/drive_lock.sql
+db "$schema" < sql/drive_security.sql
 db "$schema" < sql/points.sql
 db "$schema" < sql/points.sql
 db "$schema" < sql/system_notice.sql

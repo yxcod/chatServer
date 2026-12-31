@@ -5,6 +5,7 @@
 #include "GroupResourceController.h"
 #include "LargeTransfer.h"
 #include "DriveService.h"
+#include "DriveCrypto.h"
 #include <atomic>
 #include "MediaStorage.h"
 #include "ImageThumbnail.h"
@@ -801,9 +802,50 @@ HttpResponsePtr transferRequest(const HttpRequestPtr& req) {
 void FilesController::driveFile(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb) {
     HttpResponsePtr response;
     try {
+        drive::Access access;
+        auto vault=req->getHeader("X-Vault-Proof");
         auto path=drive::Service::download(req->attributes()->get<std::string>("verified-actor"),
-            req->getParameter("id"),req->getParameter("share"),req->getHeader("X-Drive-Grant"));
-        if(req->getParameter("thumb")=="1"){
+            req->getParameter("id"),req->getParameter("share"),req->getHeader("X-Drive-Grant"),&access,vault);
+        if(!vault.empty()){
+            if(req->getParameter("thumb")=="1") throw 403;
+            response=rangedMedia(req,path,"application/octet-stream");
+            response->addHeader("Cache-Control","private, no-store");
+        }else if(!access.key.empty()){
+            const auto tag="\"sha256-"+access.digest+"\"";
+            auto r=transfer::selectRange(access.size,req->getHeader("Range"),req->getHeader("If-Range"),tag);
+            if(r.status==416){
+                response=HttpResponse::newHttpResponse();
+                response->setStatusCode(k416RequestedRangeNotSatisfiable);
+                response->addHeader("Content-Range","bytes */"+std::to_string(access.size));
+            }else{
+                auto reader=std::make_shared<drive::sealed::Reader>(path,access.key,access.size);
+                std::string mime="application/octet-stream";
+                if(req->getParameter("thumb")=="1"){
+                    if(access.size>64ULL*1024*1024)throw 413;
+                    mime=detectImageMime(reader->read(0,(std::min<std::uint64_t>)(16,access.size)));
+                    if(mime.empty())throw 415;
+                }
+                response=HttpResponse::newStreamResponse([reader,pos=r.offset,left=r.length](char* buf,size_t len) mutable ->size_t{
+                    if(!buf||!left)return 0;
+                    try{
+                        auto piece=reader->read(pos,(std::min<transfer::Size>)(left,len));
+                        std::copy(piece.begin(),piece.end(),buf);
+                        pos+=piece.size();left-=piece.size();return piece.size();
+                    }catch(...){return 0;}
+                });
+                response->setContentTypeString(mime);
+                response->addHeader("Content-Length",std::to_string(r.length));
+                if(r.status==206){
+                    response->setStatusCode(k206PartialContent);
+                    response->addHeader("Content-Range","bytes "+std::to_string(r.offset)+"-"+std::to_string(r.offset+r.length-1)+"/"+std::to_string(access.size));
+                }
+            }
+            response->addHeader("ETag",tag);
+            response->addHeader("X-Content-SHA256",access.digest);
+            response->addHeader("Accept-Ranges","bytes");
+            response->addHeader("Cache-Control","private, no-cache, no-transform");
+            response->addHeader("X-Content-Type-Options","nosniff");
+        }else if(req->getParameter("thumb")=="1"){
             if(std::filesystem::file_size(path)>64ULL*1024*1024)throw 413;
             std::ifstream input(path,std::ios::binary);
             char data[16]{};
@@ -813,8 +855,8 @@ void FilesController::driveFile(const HttpRequestPtr& req,std::function<void(con
             serveImage(req,path,mime,std::move(cb));
             return;
         }
-        response=rangedMedia(req,path,"application/octet-stream");
-        response->addHeader("Content-Disposition","attachment");
+        else response=rangedMedia(req,path,"application/octet-stream");
+        if(req->getParameter("thumb")!="1")response->addHeader("Content-Disposition","attachment");
     } catch(int code){response=transferError(code);}
     catch(...){response=transferError(503);}
     cb(response);
@@ -834,6 +876,7 @@ void FilesController::transferFile(const HttpRequestPtr& req,
                 Json::Value b;
                 for(auto key:{"request","size","name","parent","offset","op"})b[key]=req->getParameter(key);
                 b["digest"]=req->getHeader("X-File-SHA256");
+                b["vault"]=req->getHeader("X-Vault-Proof");
                 response=HttpResponse::newHttpJsonResponse(drive::Service::upload(b,
                     req->attributes()->get<std::string>("verified-actor"),req->body(),req->getHeader("X-Drive-Grant")));
             } else response=transferRequest(req);

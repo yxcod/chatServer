@@ -772,7 +772,7 @@ void install()
         static trantor::EventLoopThread driveLoop;
         driveLoop.run();
         driveLoop.getLoop()->runEvery(60.0, [] {
-            try { drive::Service::collect(); }
+            try { drive::Service::collect(); drive::Service::migrate(); }
             catch (...) { LOG_ERROR << "Drive cleanup failed; check drive.sql"; }
         });
     }

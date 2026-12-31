@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DriveSecurity from './DriveSecurity.vue'
 import DriveProducts from './DriveProducts.vue'
 import { ref, onMounted } from 'vue'
 import { request, date, ApiError } from './api'
@@ -120,7 +121,7 @@ const effectEmojis: Record<string, string> = {
 
 const emit = defineEmits<{ failed: [e: unknown] }>()
 
-const activeTab = ref<'suites' | 'effects' | 'drive'>('suites')
+const activeTab = ref<'suites' | 'effects' | 'drive' | 'security'>('suites')
 const suites = ref<SuiteRow[]>([])
 const effects = ref<EffectRow[]>([])
 const packs = ref<ScannedPack[]>([])
@@ -532,8 +533,10 @@ onMounted(load)
         特效表情（{{ effects.length }}）
       </button>
       <button :class="['tab-btn', { active: activeTab === 'drive' }]" @click="activeTab = 'drive'">云盘扩容</button>
+      <button :class="['tab-btn',{active:activeTab==='security'}]" @click="activeTab='security'">存储安全</button>
     </div>
-    <DriveProducts v-if="activeTab === 'drive'" @failed="handleErr" />
+    <DriveSecurity v-if="activeTab === 'security'" @failed="handleErr" />
+    <DriveProducts v-else-if="activeTab === 'drive'" @failed="handleErr" />
     <template v-else>
     <div class="toolbar">
       <div class="shop-tip" v-if="activeTab === 'suites'">

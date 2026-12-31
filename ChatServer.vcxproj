@@ -379,6 +379,7 @@
     <ClInclude Include="PlanService.h" />
     <ClInclude Include="DriveService.h" />
     <ClInclude Include="PlanModel.h" />
+    <ClInclude Include="DriveCrypto.h" />
     <ClInclude Include="DriveModel.h" />
     <ClInclude Include="LoginDao.h" />
     <ClInclude Include="LoginModel.h" />

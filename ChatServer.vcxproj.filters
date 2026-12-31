@@ -104,6 +104,7 @@
     <ClInclude Include="PlanModel.h">
       <Filter>源文件</Filter>
     </ClInclude>
+    <ClInclude Include="DriveCrypto.h" />
     <ClInclude Include="DriveModel.h">
       <Filter>源文件</Filter>
     </ClInclude>

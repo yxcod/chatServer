@@ -55,6 +55,7 @@ class Connection{
 public:
     PreparedStatement* prepareStatement(string q){return new PreparedStatement(q);}
     void setAutoCommit(bool){exec("BEGIN");}
+    void rollback(){exec("ROLLBACK;BEGIN");}
     void commit(){exec("COMMIT");}
     ~Connection(){if(!sqlite3_get_autocommit(db))exec("ROLLBACK");}
 };
@@ -76,6 +77,8 @@ Storage& fakeStorage(){
 CPP
 cat >>"$tmp/drive.cpp" <<'CPP'
 int main(){
+    std::ofstream("root.test") << transfer::hash("fixture");
+    setenv("QX_DRIVE_KEY_FILE","root.test",1);
     sqlite3_open(":memory:",&db);
     exec(R"(
 CREATE TABLE login(userAccount TEXT COLLATE NOCASE, id INTEGER, isBan INTEGER);
@@ -83,6 +86,10 @@ INSERT INTO login VALUES('a',1,0),('b',2,0),('c',3,0);
 ALTER TABLE login ADD COLUMN sessionVersion INTEGER DEFAULT 1;
 ALTER TABLE login ADD COLUMN password TEXT;
 ALTER TABLE login ADD COLUMN salt TEXT DEFAULT 'salt';
+CREATE TABLE qx_drive_migration(id INTEGER PRIMARY KEY,enabled INTEGER,failed_id TEXT,key_id TEXT);
+INSERT INTO qx_drive_migration VALUES(1,1,'','');
+CREATE TABLE qx_drive_pair(owner_name TEXT PRIMARY KEY,pair_id TEXT,public_key TEXT,envelope TEXT,expires_ms INTEGER,session_id TEXT);
+CREATE TABLE qx_drive_vault(owner_name TEXT PRIMARY KEY,recovery TEXT,device_hash TEXT,proof_hash TEXT,created_ms INTEGER);
 CREATE TABLE qx_drive_lock(owner_name TEXT PRIMARY KEY,pattern_salt TEXT,pattern_hash TEXT,failures INTEGER,grant_hash TEXT,expires_ms INTEGER);
 CREATE TABLE qx_drive_product(sku INTEGER PRIMARY KEY,title TEXT UNIQUE,capacity_gb INTEGER,price INTEGER,listed INTEGER,revision INTEGER DEFAULT 1,changed_ms INTEGER);
 CREATE TABLE qx_drive_order(entry_id INTEGER PRIMARY KEY,owner_id INTEGER,sku INTEGER,revision INTEGER,title TEXT,capacity_gb INTEGER,price INTEGER,before_gb INTEGER,created_ms INTEGER,UNIQUE(owner_id,before_gb));
@@ -96,7 +103,7 @@ CREATE TABLE groupChat(groupId INTEGER,isActive INTEGER);
 CREATE TABLE groupMember(groupId INTEGER,userId TEXT,isQuit INTEGER);
 INSERT INTO groupChat VALUES(42,1);
 INSERT INTO groupMember VALUES(42,'a',0),(42,'c',0);
-CREATE TABLE qx_drive(id TEXT PRIMARY KEY,owner_name TEXT,parent_id TEXT,title TEXT,object_id TEXT,digest TEXT,bytes_total INTEGER,state TEXT,starred INTEGER,request_id TEXT,created_ms INTEGER,touched_ms INTEGER,UNIQUE(owner_name,request_id));
+CREATE TABLE qx_drive(id TEXT PRIMARY KEY,owner_name TEXT,parent_id TEXT,title TEXT,object_id TEXT,digest TEXT,bytes_total INTEGER,state TEXT,starred INTEGER,request_id TEXT,created_ms INTEGER,touched_ms INTEGER,key_box TEXT,UNIQUE(owner_name,request_id));
 CREATE TABLE qx_drive_share(token TEXT PRIMARY KEY,entry_id TEXT,sender TEXT,audience TEXT,target TEXT,can_copy INTEGER,expires_ms INTEGER,created_ms INTEGER);
 )");
     using D=drive::Service;
@@ -107,6 +114,19 @@ CREATE TABLE qx_drive_share(token TEXT PRIMARY KEY,entry_id TEXT,sender TEXT,aud
     };
     media::fakeStorage().start();
     assert(access_policy::protectedRoute("/api/drive") && access_policy::protectedRoute("/api/drive/download"));
+    {
+        string object(32,'1');
+        auto old=std::filesystem::path("driveData")/"11"/(object+".bin");
+        std::filesystem::create_directories(old.parent_path());
+        std::ofstream(old)<<"legacy";
+        exec(("INSERT INTO qx_drive VALUES('"+object+"','b','','legacy','"+object+"','"+transfer::hash("legacy")+"',6,'ready',0,'seed',0,0,'')").c_str());
+        D::migrate();
+        drive::Access a;
+        auto migrated=D::download("b",object,"","",&a);
+        assert(migrated!=old&&drive::sealed::Reader(migrated,a.key,6).read(0,6)=="legacy");
+        D::collect();assert(!std::filesystem::exists(old));
+        exec("DELETE FROM qx_drive");
+    }
     J q;
     q["name"]="trip";auto folder=call("a","folder",q)["item"]["id"];
     q["name"]="film.mp4";q["parent"]=folder;
@@ -126,6 +146,18 @@ CREATE TABLE qx_drive_share(token TEXT PRIMARY KEY,entry_id TEXT,sender TEXT,aud
     auto id=item["id"].asString();
     assert(D::upload(other,"a","")["existing"].asBool());
     auto path=D::download("a",id,"");
+    {
+        drive::Access access;
+        D::download("a",id,"","",&access);
+        assert(std::filesystem::file_size(path)==33);
+        assert(drive::sealed::Reader(path,access.key,5).read(1,3)=="ide");
+        auto sample=drive::sealed::random(150002),key=drive::sealed::random(32);
+        auto encoded=drive::sealed::encode(key,sample.size(),0,sample);
+        std::ofstream("blocks",std::ios::binary)<<encoded;
+        assert(drive::sealed::Reader("blocks",key,sample.size()).read(65232,72000)==sample.substr(65232,72000));
+        encoded[56]^=1;std::ofstream("blocks",std::ios::binary)<<encoded;
+        try{drive::sealed::Reader("blocks",key,sample.size()).read(0,1);assert(false);}catch(int e){assert(e==503);}
+    }
     J ops;ops["ids"].append(id);ops["ids"].append("missing");ops["action"]="trash";
     call("a","batch",ops,404);
     assert(D::download("a",id,"")==path);
@@ -172,6 +204,44 @@ CREATE TABLE qx_drive_share(token TEXT PRIMARY KEY,entry_id TEXT,sender TEXT,aud
     nowMs+=31LL*86400000;D::collect();
     assert(!std::filesystem::exists(path));
     exec(("UPDATE login SET password='"+OpenSslEncryptUtil().sha256Encrypt("example","salt")+"'").c_str());
+    {
+        J auth;auth["op"]="vaultCreate";auth["password"]="example";auth["vault"]=transfer::hash("client");auth["recovery"]="wrapped";auth["masterProof"]=transfer::hash("proof");auth["device"]=transfer::hash("next");
+        D::handle(auth,"a","","1");
+        auto move=[&](string op){auth["op"]=op;return D::handle(auth,"a","","1");};
+        auth["pair"]=transfer::hash("pair");auth["step"]="begin";move("vaultPair");
+        auth["public"]=transfer::hash("pub");assert(D::pair(auth,"a")["packet"]=="");
+        auth["step"]="approve";auth["packet"]="opaque";move("vaultPair");
+        auth["ack"]=true;assert(D::pair(auth,"a")["packet"]=="opaque");
+        try{D::pair(auth,"a");assert(false);}catch(int e){assert(e==410);}
+        auth["op"]="vaultList";
+        try{D::handle(auth,"a","","1");assert(false);}catch(int e){assert(e==403);}
+        auth["vault"]=auth["device"];
+        auto fileKey=drive::sealed::random(32);
+        string blob=drive::sealed::encode(fileKey,5,0,"video");
+        auth["request"]=transfer::hash("direct");auth["digest"]=transfer::hash(blob);
+        auth["bytes"]=5;auth["box"]=string(96,'A');
+        auto fileId=move("vaultBegin")["id"].asString();
+        J put=auth;put["op"]="status";put["offset"]="0";put["size"]="33";put["name"]=fileId;
+        D::upload(put,"a","");put["op"]="append";D::upload(put,"a",blob);
+        put["op"]="finish";put["offset"]="33";D::upload(put,"a","");
+        auto loc=D::download("a",fileId,"","",nullptr,auth["vault"].asString());
+        assert(transfer::fileHash(loc)==transfer::hash(blob));
+        assert(move("vaultList")["items"].size()==1);
+        auth["id"]=fileId;auth["previous"]=auth["box"];
+        move("vaultTrash");move("vaultRestore");move("vaultTrash");move("vaultPurge");D::collect();
+        assert(!std::filesystem::exists(loc));
+        q["request"]=transfer::hash("newjob");q["digest"]=transfer::hash("video");q["offset"]="0";q["op"]="status";
+        auto vid=D::upload(q,"a","")["item"]["id"].asString();
+        q["op"]="append";D::upload(q,"a","video");q["offset"]="5";q["op"]="finish";D::upload(q,"a","");
+        auth["id"]=vid;
+        auto meta=move("vaultKey");auth["version"]=meta["version"];auth["box"]=string(96,'A');
+        move("vaultIn");assert(move("vaultList")["items"].size()==1);
+        g["id"]=vid;call("a","share",g,403);
+        try{D::download("a",vid,"");assert(false);}catch(int e){assert(e==403);}
+        auth["previous"]=auth["box"];auth["name"]="trip";auth["key"]=meta["key"];auth["digest"]=meta["digest"];
+        move("vaultOut");assert(move("vaultList")["items"].empty());
+        exec(("DELETE FROM qx_drive WHERE id='"+vid+"'").c_str());
+    }
     J l;l["op"]="lockSet";l["password"]="example";l["pattern"]="0258";
     try{D::handle(l,"a","","1");assert(false);}catch(int e){assert(e==400);}
     l["pattern"]="0125";
@@ -238,7 +308,7 @@ CREATE TABLE qx_drive_share(token TEXT PRIMARY KEY,entry_id TEXT,sender TEXT,aud
     buy["beforeGB"]=25;buy["request"]=transfer::hash("offline");reject(409);
     assert(call("a","list")["quota"].asInt64()==drive::quota*6);
     assert(call("a","capacityShop")["balance"]==230);
-    exec("INSERT INTO qx_drive SELECT 'full', 'a','','file','f','digest',5368709120,'ready',0,'full',0,0");
+    exec("INSERT INTO qx_drive SELECT 'full', 'a','','file','f','digest',5368709120,'ready',0,'full',0,0,''");
     q["parent"]="";q["request"]=transfer::hash("extra upload");q["op"]="status";
     D::upload(q,"a","");
     std::cout<<"drive: OK\n";

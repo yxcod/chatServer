@@ -616,8 +616,8 @@ string verifiedDigest(const Path& p) {
 Receipt Storage::transfer(const Upload& u) {
     using Action=Upload::Action;
     if (!valid(u.relative) || !transfer::digestValid(u.accountKey) || !transfer::digestValid(u.digest) ||
-        !u.total || u.total>(*u.relative.begin()=="driveData"?5ULL*1024*1024*1024:transfer::limit) || u.offset>u.total ||
-        (u.action==Action::append && (u.data.empty() || u.data.size()>transfer::chunk ||
+        !u.total || u.total>(*u.relative.begin()=="driveData"?5ULL*1024*1024*1024+(u.sealed?3*1024*1024:0):transfer::limit) || u.offset>u.total ||
+        (u.action==Action::append && (u.data.empty() || u.data.size()>transfer::chunk+(u.sealed?1024:0) ||
                                      u.data.size()>u.total-u.offset))) return {400};
     unique_lock<mutex> admission(impl->admissions[stripe(u.accountKey)],defer_lock);
     if (u.action==Action::append && u.offset==0 && !admission.try_lock()) return {429};
@@ -689,6 +689,7 @@ Receipt Storage::transfer(const Upload& u) {
         if (offset!=u.offset) {
             // A retry after an acknowledgement was lost is idempotent.
             if (offset==u.offset+u.data.size()) {
+                if(u.retry)return {u.retry(temp)?100:409,offset};
                 ifstream in(temp,ios::binary);
                 in.seekg(static_cast<streamoff>(u.offset));
                 string prior(u.data.size(),char{});
@@ -747,7 +748,7 @@ Receipt Storage::transfer(const Upload& u) {
             return {415};
         }
     }
-    if (transfer::fileHash(temp)!=u.digest) {
+    if (u.verify ? !u.verify(temp) : transfer::fileHash(temp)!=u.digest) {
         fs::remove(temp);
         return {422};
     }
