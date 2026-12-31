@@ -30,12 +30,12 @@ UserSpaceModel UserSpaceDao::getRecentGames(const std::string& owner, const std:
     UserSpaceModel space;
     if (viewer == "old") throw std::runtime_error("simulated pending migration");
     if (viewer == owner || viewer == "friend")
-        space.setRecentGames(R"({"mahjong":87,"arena":100,"gomoku":99,"xiangqi":72,"other":144})");
+        space.setRecentGames(R"({"mahjong":87,"arena":100,"gomoku":99,"xiangqi":72,"bug_hunter":102,"other":144})");
     return space;
 }
 void UserSpaceDao::recordGame(const std::string& owner, const std::string& id, std::uint64_t now) const
 {
-    assert(owner == "alice" && id == "mahjong" && now > 0);
+    assert(owner == "alice" && (id == "mahjong" || id == "bug_hunter") && now > 0);
     ++writes;
 }
 std::vector<SpaceGuestbookMessageModel> UserSpaceDao::listMessages(const std::string&, unsigned int, std::uint64_t) const
@@ -79,9 +79,14 @@ int main()
     q["gameId"] = "mahjong";
     assert(service.recordGame("bob", q)["code"] == 403);
     assert(service.recordGame("alice", q)["code"] == 100);
+    q["gameId"] = "bug_hunter";
+    assert(service.recordGame("alice", q)["code"] == 100);
+    GamePresence solo;
+    solo.heartbeat("alice", "bug_hunter");
+    assert(solo.watch("friend", "alice", true) == "bug_hunter");
     q["gameId"] = "arena.other";
     assert(service.recordGame("alice", q)["code"] == 101);
-    assert(writes == 1);
+    assert(writes == 2);
 
     q = Json::objectValue;
     q["targetUserName"] = "alice";
@@ -92,8 +97,8 @@ int main()
         const auto data = service.detail(who,q)["data"];
         assert(data.size() == 4 && !data.isMember("messages"));
         const auto& games = data["recentGames"];
-        assert(games.size() == 4 && games[0] == "arena" && games[1] == "gomoku"
-            && games[2] == "mahjong" && games[3] == "xiangqi");
+        assert(games.size() == 5 && games[0] == "bug_hunter" && games[1] == "arena" && games[2] == "gomoku"
+            && games[3] == "mahjong" && games[4] == "xiangqi");
     }
     for (auto who : {"stranger","old"})
     {

@@ -14,7 +14,7 @@ public:
 
     static bool knownGame(const std::string& id)
     {
-        return id == "arena" || id == "mahjong" || id == "gomoku" || id == "xiangqi";
+        return id == "bug_hunter" || id == "arena" || id == "mahjong" || id == "gomoku" || id == "xiangqi";
     }
 
     // Only a transition invalidates an open profile. Ordinary pings just renew.
