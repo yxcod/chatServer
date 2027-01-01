@@ -119,6 +119,15 @@ int main(){
  call("c","accept",a);assert(count("groupMember")=="3");
  exec("UPDATE groupMember SET isQuit=1 WHERE userId='b'");
  call("b","history",a,403); call("b","status",a,403);call("b","import",piece,403);
+ J near;near["pin"]="6257";near["lat"]=31.;near["lon"]=121.;
+ auto first=call("a","create",near)["room"]["id"];
+ near["lat"]=31.0013;
+ auto second=call("b","create",near)["room"]["id"];
+ assert(first!=second);
+ near["lat"]=31.0008;
+ assert(call("c","create",near)["room"]["id"]==second);
+ near["lat"]=31.0002;
+ assert(call("d","create",near)["room"]["id"]==first);
  J x;x["lat"]=31.;x["lon"]=121.;x["pin"]="0001";
  auto lobby=call("a","create",x)["room"];x["id"]=lobby["id"];
  assert(call("b","create",x)["room"]["id"]==x["id"]);
