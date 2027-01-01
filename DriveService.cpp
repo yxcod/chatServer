@@ -584,16 +584,17 @@ V run(Db& db,const V& b,const string& principal,const string& ticket,const strin
     auto actor=ownerName(db,principal,op!="list"&&op!="view"&&op!="shares");
     auto now=clockMs(db);
     if(op.rfind("lock",0)==0) return lockAction(db,actor,op,b,session,now);
-    if(op!="view") requireGrant(db,actor,ticket);
+    if(op!="view" && op!="mallCapacityShop" && op!="mallCapacityBuy") requireGrant(db,actor,ticket);
     V out;out["code"]=100;
     if(op.rfind("vault",0)==0){
         check(!session.empty()&&session==one(db,"SELECT sessionVersion FROM login WHERE userAccount=?",{actor}),401);
         return vaultOp(db,actor,b,op,id,parent,now);
     }
-    if(op=="capacityBuy" || op=="capacityShop"){
-        if(op=="capacityBuy") check(!session.empty() && session==one(db,
+    if(op=="capacityBuy" || op=="capacityShop" || op=="mallCapacityBuy" || op=="mallCapacityShop"){
+        const bool isBuy = op=="capacityBuy" || op=="mallCapacityBuy";
+        if(isBuy) check(!session.empty() && session==one(db,
             "SELECT sessionVersion FROM login WHERE userAccount=?",{actor}),401);
-        return capacityShop(db,b,actor,op=="capacityBuy",now);
+        return capacityShop(db,b,actor,isBuy,now);
     }
     if(op=="list") {
         out["quota"]=Json::Int64(quota+CapacityDao::extra(db,actor)*gib);out["used"]=Json::Int64(usage(db,actor));
