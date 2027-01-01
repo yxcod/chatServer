@@ -3,6 +3,8 @@
 #include <openssl/rand.h>
 #include <algorithm>
 #include <cstdlib>
+#include <filesystem>
+#include <memory>
 
 // QXD1. 64KiB divides both the 960KiB upload stride and 1MiB player stride.
 // Each record is nonce | ciphertext | tag. Fresh nonces even after a retry.
@@ -57,9 +59,19 @@ inline string crypt(bool encrypt,string_view key,string_view src,const string& a
 // Never generate a replacement automatically on restart.
 inline const string& master(){
     static const string root=[](){
-        auto path=std::getenv("QX_DRIVE_KEY_FILE");
+#ifdef _MSC_VER
+        // Keep Windows key-file paths in their native wide-character encoding.
+        wchar_t* raw = nullptr;
+        if (_wdupenv_s(&raw, nullptr, L"QX_DRIVE_KEY_FILE") != 0 || !raw) throw 503;
+        const std::unique_ptr<wchar_t, decltype(&std::free)> owned(raw, &std::free);
+        const std::filesystem::path path(owned.get());
+#else
+        const char* raw = std::getenv("QX_DRIVE_KEY_FILE");
+        if (!raw) throw 503;
+        const std::filesystem::path path(raw);
+#endif
         string s;
-        if(!path||!std::getline(std::ifstream(path),s)||!transfer::digestValid(s))throw 503;
+        if(path.empty()||!std::getline(std::ifstream(path),s)||!transfer::digestValid(s))throw 503;
         return unhex(s);
     }();
     return root;
