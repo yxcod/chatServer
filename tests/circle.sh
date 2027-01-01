@@ -121,6 +121,19 @@ int main(){
  auto n=call("a","remind",R"({"id":9})")["item"];assert(n["photo"]["body"]=="pic");
  assert(call("b","ack",R"({"id":9})")["item"]["ack"].asBool());
  assert(call("b","feed",R"({"kind":"draw"})")["items"].size()==1);
+ auto gh=call("b","games","{}");
+ assert(gh["stats"]["totalGames"].asInt()==4);
+ assert(gh["stats"]["totalPlayers"].asInt()==5);
+ assert(gh["items"].size()==4);
+ for(auto &it:gh["items"]){
+  string k=it["kind"].asString();
+  assert(k=="dice"||k=="wheel"||k=="truth"||k=="draw");
+  assert(it["at"].asInt64()>0 && it["players"].asInt()>=1);
+ }
+ auto ghDraw=call("b","games",R"({"filter":"draw"})");
+ assert(ghDraw["items"].size()==1 && ghDraw["items"][0]["players"].asInt()==2 && ghDraw["items"][0]["winner"]=="b");
+ auto rk=call("b","rank","{}");
+ assert(rk["gameStats"]["totalGames"].asInt()==4 && rk["gameStats"]["totalPlayers"].asInt()==5);
  assert(call("b","search",R"({"q":"hello"})")["messages"].size()==1);
  assert(call("a","search",R"({"around":10})")["messages"].size()==2);
  call("b","mark",R"({"kind":"pin","id":10,"on":true})",403);

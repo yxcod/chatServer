@@ -440,7 +440,126 @@ struct Room
             out["users"].append(item.second);
         }
         out["xp"] = Json::Int64(xp);
+        out["gameStats"] = buildGameStats(true);
         attendance(false);
+    }
+    V gameRecord(const CircleModel &row)
+    {
+        auto v = parse(row.payload);
+        auto k = row.kind;
+        const bool ended = v["closed"].asBool() || (v["until"].asInt64() > 0 && v["until"].asInt64() <= now);
+        std::vector<string> participants;
+        std::set<string> seen;
+        auto addPlayer = [&](const string &u) {
+            if (!u.empty() && seen.insert(u).second)
+                participants.push_back(u);
+        };
+        if (v["owner"].isString())
+            addPlayer(v["owner"].asString());
+        if (v["players"].isObject())
+        {
+            for (auto &name : v["players"].getMemberNames())
+                addPlayer(name);
+        }
+        if (v["tries"].isObject())
+        {
+            for (auto &name : v["tries"].getMemberNames())
+                addPlayer(name);
+        }
+        if (v["winner"].isString())
+            addPlayer(v["winner"].asString());
+        if (v["player"].isString())
+            addPlayer(v["player"].asString());
+
+        V summary;
+        summary["id"] = Json::Int64(row.id);
+        summary["kind"] = k;
+        summary["owner"] = v["owner"];
+        summary["title"] = v["title"];
+        summary["at"] = v["at"];
+        summary["ended"] = ended;
+        summary["players"] = int(participants.empty() ? 1 : participants.size());
+        summary["participants"] = array();
+        for (size_t i = 0; i < participants.size() && i < 8; ++i)
+            summary["participants"].append(participants[i]);
+        if (v.isMember("mode"))
+            summary["mode"] = v["mode"];
+        if (v.isMember("result"))
+            summary["result"] = v["result"];
+        if (v["options"].isArray())
+            summary["optionCount"] = int(v["options"].size());
+        if (k == "draw")
+        {
+            if (v.isMember("winner"))
+                summary["winner"] = v["winner"];
+            if (ended || v["owner"] == me)
+                summary["word"] = v["word"];
+        }
+        return summary;
+    }
+    V buildGameStats(bool includeLast)
+    {
+        // Strictly aggregate the 4 group games stored in qx_circle; never query built-in mini-games (bh_player).
+        auto rows = dao.load("kind IN ('dice','wheel','truth','draw') ORDER BY id DESC", {});
+        std::map<string, int> counts{{"dice", 0}, {"wheel", 0}, {"truth", 0}, {"draw", 0}};
+        int totalPlayers = 0;
+        for (auto &row : rows)
+        {
+            counts[row.kind]++;
+            totalPlayers += gameRecord(row)["players"].asInt();
+        }
+        string topKind;
+        int topCount = 0;
+        for (auto &k : {"draw", "wheel", "truth", "dice"})
+        {
+            if (counts[k] > topCount)
+            {
+                topCount = counts[k];
+                topKind = k;
+            }
+        }
+        V stats;
+        stats["totalGames"] = int(rows.size());
+        stats["totalPlayers"] = totalPlayers;
+        stats["topKind"] = topKind;
+        V byKind = object();
+        for (auto &kv : counts)
+            byKind[kv.first] = kv.second;
+        stats["byKind"] = byKind;
+        if (includeLast && !rows.empty())
+            stats["lastGame"] = gameRecord(rows[0]);
+        return stats;
+    }
+    void gameHistory()
+    {
+        string filterKind = b.isMember("filter") ? text(b["filter"], 10, true) : "";
+        string where;
+        Args args;
+        if (filterKind.empty() || filterKind == "all")
+        {
+            where = "kind IN ('dice','wheel','truth','draw')";
+        }
+        else
+        {
+            check(among(filterKind, {"dice", "wheel", "truth", "draw"}), 400);
+            where = "kind=?";
+            args.push_back(filterKind);
+        }
+        if (b.isMember("before"))
+        {
+            where += " AND id<?";
+            args.push_back(to_string(number(b["before"])));
+        }
+        auto rows = dao.load(where + " ORDER BY id DESC LIMIT 21", args);
+        const bool hasMore = rows.size() > 20;
+        if (hasMore)
+            rows.resize(20);
+        out["items"] = array();
+        for (auto &row : rows)
+            out["items"].append(gameRecord(row));
+        if (hasMore && !rows.empty())
+            out["next"] = Json::Int64(rows.back().id);
+        out["stats"] = buildGameStats(false);
     }
     void play(bool won)
     {
@@ -629,7 +748,10 @@ struct Room
             }
         }
         if (among(k, {"dice", "wheel", "truth", "draw"}))
+        {
+            v["players"][me] = true;
             play(false);
+        }
         dao.save(k, ref, now, encode(v));
         out["item"] = view(dao.load("kind=? AND ref_key=?", {k, ref})[0]);
     }
@@ -697,6 +819,7 @@ struct Room
             auto answer = text(b["guess"], 60);
             check(now - v["tries"][me].asInt64() >= 1500, 429);
             v["tries"][me] = Json::Int64(now);
+            v["players"][me] = true;
             v["last"] = answer;
             v["player"] = me;
             if (answer == v["word"].asString())
@@ -767,6 +890,8 @@ struct Room
         }
         else if (op == "create")
             create(text(b["kind"], 10));
+        else if (op == "games")
+            gameHistory();
         else if (op == "feed")
         {
             string k = text(b["kind"], 10);
