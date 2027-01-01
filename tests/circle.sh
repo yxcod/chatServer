@@ -155,6 +155,30 @@ int main(){
  call("a","sync",R"({"peer":"b","ids":[30]})",403);
  call("b","sign");assert(call("b","sign")["sign"]["count"]==1);
  nowMs+=86400000;assert(call("b","sign")["sign"]["streak"]==2);
+ // Custom templates for wheel and truth (create, list, update, permissions, delete)
+ call("c","tpl_save",R"({"kind":"wheel","name":"禁言测试","options":["A","B"]})",403);
+ call("b","tpl_save",R"({"kind":"wheel","name":"重复项","options":["A","A"]})",400);
+ auto wt=call("b","tpl_save",R"({"kind":"wheel","name":"部门午饭","options":["酸菜鱼","湘菜","拉面"]})")["template"];
+ assert(wt["name"]=="部门午饭" && wt["options"].size()==3 && wt["mine"].asBool() && wt["canDelete"].asBool());
+ auto wtId=wt["id"].asInt64();
+ auto tt=call("a","tpl_save",R"({"kind":"truth","mode":"真心话","name":"周五破冰","options":["最近开心事","想去哪里玩"]})")["template"];
+ assert(tt["mode"]=="真心话" && tt["options"].size()==2);
+ auto td=call("a","tpl_save",R"({"kind":"truth","mode":"大冒险","name":"聚会整活","options":["清唱五秒","发红包"]})")["template"];
+ assert(td["mode"]=="大冒险");
+ auto wList=call("a","tpl_list",R"({"kind":"wheel"})")["templates"];
+ assert(wList.size()==1 && wList[0]["name"]=="部门午饭" && !wList[0]["mine"].asBool() && wList[0]["canDelete"].asBool());
+ auto tAll=call("b","tpl_list",R"({"kind":"truth"})")["templates"];
+ assert(tAll.size()==2);
+ auto tOnly=call("b","tpl_list",R"({"kind":"truth","mode":"真心话"})")["templates"];
+ assert(tOnly.size()==1 && tOnly[0]["name"]=="周五破冰");
+ // Owner updates own wheel template; non-owner non-admin cannot delete admin's truth template
+ auto wtUpd=call("b","tpl_save",string(R"({"id":)")+std::to_string(wtId)+R"(,"kind":"wheel","name":"部门聚餐","options":["火锅","烤肉"]})")["template"];
+ assert(wtUpd["name"]=="部门聚餐" && wtUpd["options"].size()==2);
+ call("b","tpl_del",string(R"({"id":)")+std::to_string(tt["id"].asInt64())+"}",403);
+ assert(call("a","tpl_del",string(R"({"id":)")+std::to_string(wtId)+"}")["deleted"].asInt64()==wtId);
+ assert(call("a","tpl_list",R"({"kind":"wheel"})")["templates"].empty());
+ // Ensure templates do not pollute games history
+ assert(call("b","games","{}")["stats"]["totalGames"].asInt()==4);
  std::cout<<"circle OK\n";
 }
 CPP

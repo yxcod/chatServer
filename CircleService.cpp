@@ -835,12 +835,135 @@ struct Room
         dao.save(k, row.ref, op == "ack" ? row.changed : now, row.payload);
         out["item"] = view(row);
     }
+    std::map<string, string> memberDisplayNames()
+    {
+        std::map<string, string> names;
+        read(db,
+             "SELECT m.userId,COALESCE(NULLIF(m.groupNickName,''),NULLIF(u.nickName,''),m.userId) "
+             "FROM groupMember m LEFT JOIN userinfo u ON u.userName=m.userId WHERE m.groupId=?",
+             {g}, [&](Row &r) { names[col(r, 1)] = col(r, 2); });
+        return names;
+    }
+    V templateView(const CircleModel &row, const std::map<string, string> &names)
+    {
+        auto v = parse(row.payload);
+        string owner = v["owner"].isString() ? v["owner"].asString() : "";
+        auto it = names.find(owner);
+        V item;
+        item["id"] = Json::Int64(row.id);
+        item["kind"] = v["kind"];
+        if (v.isMember("mode"))
+            item["mode"] = v["mode"];
+        item["name"] = v["name"];
+        item["options"] = v["options"];
+        item["owner"] = owner;
+        item["ownerName"] = (it != names.end() && !it->second.empty()) ? it->second : owner;
+        item["mine"] = owner == me;
+        item["canDelete"] = owner == me || admin;
+        item["at"] = v["at"];
+        return item;
+    }
+    void templateList()
+    {
+        auto k = text(b["kind"], 10);
+        check(among(k, {"wheel", "truth"}), 400);
+        string filterMode = b.isMember("mode") ? text(b["mode"], 20, true) : "";
+        if (!filterMode.empty())
+        {
+            check(k == "truth" && among(filterMode, {"真心话", "大冒险"}), 400);
+        }
+        auto names = memberDisplayNames();
+        out["templates"] = array();
+        for (auto &row : dao.load("kind='tpl' ORDER BY changed DESC,id DESC LIMIT 80", {}))
+        {
+            auto v = parse(row.payload);
+            if (v["kind"].asString() != k)
+                continue;
+            if (!filterMode.empty() && v["mode"].asString() != filterMode)
+                continue;
+            out["templates"].append(templateView(row, names));
+        }
+    }
+    void templateSave()
+    {
+        auto k = text(b["kind"], 10);
+        check(among(k, {"wheel", "truth"}), 400);
+        auto name = text(b["name"], 96);
+        auto &list = b["options"];
+        check(list.isArray() && list.size() >= 2 && list.size() <= 12, 400);
+        V opts = array();
+        std::set<string> unique;
+        for (auto &item : list)
+        {
+            auto s = text(item, 180);
+            check(unique.insert(s).second, 400);
+            opts.append(s);
+        }
+        string mode;
+        if (k == "truth")
+        {
+            mode = text(b["mode"], 20);
+            check(among(mode, {"真心话", "大冒险"}), 400);
+        }
+        auto names = memberDisplayNames();
+        if (b.isMember("id") && !b["id"].isNull())
+        {
+            auto id = number(b["id"]);
+            auto rows = dao.load("id=? AND kind='tpl' FOR UPDATE", {to_string(id)});
+            check(!rows.empty(), 404);
+            auto v = parse(rows[0].payload);
+            check(v["kind"].asString() == k, 400);
+            check(v["owner"].asString() == me || admin, 403);
+            v["name"] = name;
+            v["options"] = opts;
+            if (k == "truth")
+                v["mode"] = mode;
+            v["at"] = Json::Int64(now);
+            rows[0].payload = encode(v);
+            rows[0].changed = now;
+            dao.save("tpl", rows[0].ref, now, rows[0].payload);
+            out["template"] = templateView(rows[0], names);
+            return;
+        }
+        int existingCount = 0;
+        for (auto &row : dao.load("kind='tpl'", {}))
+        {
+            if (parse(row.payload)["kind"].asString() == k)
+                existingCount++;
+        }
+        check(existingCount < 30, 409);
+        V v;
+        v["kind"] = k;
+        if (k == "truth")
+            v["mode"] = mode;
+        v["name"] = name;
+        v["options"] = opts;
+        v["owner"] = me;
+        v["at"] = Json::Int64(now);
+        string ref = k + ":" + to_string(now) + ":" + to_string(pick(1000000));
+        if (!dao.load("kind='tpl' AND ref_key=?", {ref}).empty())
+            ref += ":" + to_string(pick(1000000));
+        dao.save("tpl", ref, now, encode(v));
+        auto savedRows = dao.load("kind='tpl' AND ref_key=?", {ref});
+        check(!savedRows.empty(), 503);
+        out["template"] = templateView(savedRows[0], names);
+    }
+    void templateDelete()
+    {
+        auto id = number(b["id"]);
+        auto rows = dao.load("id=? AND kind='tpl' FOR UPDATE", {to_string(id)});
+        check(!rows.empty(), 404);
+        auto v = parse(rows[0].payload);
+        check(v["owner"].asString() == me || admin, 403);
+        dao.drop("tpl", rows[0].ref);
+        out["deleted"] = Json::Int64(id);
+    }
     V run()
     {
         auto op = text(b["op"], 18);
         check(!me.empty());
-        const bool change =
-            among(op, {"react", "mark", "create", "sign", "close", "vote", "join", "guess", "ack", "remind"});
+        const bool change = among(op, {"react", "mark", "create", "sign", "close", "vote", "join", "guess", "ack",
+                                       "remind", "tpl_save", "tpl_del"});
         if (g != "0")
         {
             if (change)
@@ -892,6 +1015,12 @@ struct Room
             create(text(b["kind"], 10));
         else if (op == "games")
             gameHistory();
+        else if (op == "tpl_list")
+            templateList();
+        else if (op == "tpl_save")
+            templateSave();
+        else if (op == "tpl_del")
+            templateDelete();
         else if (op == "feed")
         {
             string k = text(b["kind"], 10);
