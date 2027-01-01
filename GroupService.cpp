@@ -256,7 +256,7 @@ Json::Value GroupService::getGroupConversations(const Json::Value& userInfo)
 		Json::Value msgJson;
 		msgJson["groupId"] = Json::UInt64(convs.getGroupId());
 		msgJson["updateTime"] = Json::UInt64(convs.getUpdateTime());
-		msgJson["lastSenderId"] = convs.getLastSenderId();
+		msgJson["lastSenderId"] = convs.getMsgType() == 5 ? "" : convs.getLastSenderId();
 		msgJson["lastMsg"] = convs.getLastMsg();
 		//图片信息
 		if (convs.getMsgType() == 1)
@@ -328,7 +328,7 @@ Json::Value GroupService::createGroup(const Json::Value& groupInfo)
 	group.setGroupName(groupName);
 	group.setCreatedAt(Logger::GetInstance().getcurrentTime());
 	group.setUpdatedAt(Logger::GetInstance().getcurrentTime());
-	group.setDescription("This is a new group");
+	group.setDescription("欢迎加入群聊");
 	group.setIsActive(1);
 	group.setGroupAvatar("head.jpg");
 	group.setMaxMembers(200);

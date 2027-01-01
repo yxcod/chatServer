@@ -358,14 +358,23 @@ struct Session
             // Lock the pin range, including the empty range, before creating a lobby.
             auto matches = dao.rooms("pin=? AND state='lobby' AND expires>? ORDER BY id FOR UPDATE",
                                      {pin, to_string(now)});
+            RoomModel *nearest = nullptr;
+            double best = 100.0;
             for (auto &m : matches)
             {
                 double x = (lon - m.meta["lon"].asDouble()) * std::cos(lat * 0.01745329252),
                        y = lat - m.meta["lat"].asDouble();
-                if (std::hypot(x, y) * 111320 > 100)
-                    continue;
-                add(m, me, false);
-                finish(m);
+                const auto distance = std::hypot(x, y) * 111320;
+                if (distance <= best && (!nearest || distance < best))
+                {
+                    best = distance;
+                    nearest = &m;
+                }
+            }
+            if (nearest)
+            {
+                add(*nearest, me, false);
+                finish(*nearest);
                 return;
             }
         }
