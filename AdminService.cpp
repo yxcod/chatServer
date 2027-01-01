@@ -25,6 +25,7 @@
 #include "SparkService.h"
 #include "SystemNoticeService.h"
 #include "PlanService.h"
+#include "CircleService.h"
 #include "DriveService.h"
 #include <trantor/utils/ConcurrentTaskQueue.h>
 #include "ChatManageController.h"
@@ -800,6 +801,21 @@ void install()
             --pendingDrive;
             reply(done,200,data);
         });
+    }, {Post});
+    app().registerHandler("/api/circle", [](const HttpRequestPtr &req, Callback &&cb) {
+        Value data;
+        try {
+            require(req->body().size() <= 65536);
+            const auto body = req->getJsonObject();
+            require(body != nullptr);
+            data = circle::CircleService::handle(
+                *body, req->attributes()->get<std::string>("verified-actor"));
+        } catch (int status) { data["code"]=status; }
+        catch (...) {
+            LOG_ERROR << "Circle operation failed; verify circle.sql";
+            data["code"]=503;
+        }
+        reply(cb,200,data);
     }, {Post});
     app().registerHandler("/api/plan", [](const HttpRequestPtr &req, Callback &&cb) {
         Value data;
