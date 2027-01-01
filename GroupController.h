@@ -6,6 +6,7 @@
 #include "Logger.h"
 #include "JwtTokenUtil.h"
 #include "GroupService.h"
+#include "FlashService.h"
 #include "ChatManageController.h"
 using namespace drogon;
 using namespace drogon::orm;
@@ -167,6 +168,24 @@ public:
 		auto json = req->getJsonObject();
 
 		Json::Value response_data;
+        if (json && (*json)["temporary"].isBool() && (*json)["temporary"].asBool()) {
+            try {
+                const auto actor = getAuthenticatedUser(req);
+                if (!actor || actor->empty()) throw 401;
+                auto input = *json;
+                input["op"] = "create";
+                response_data = flash::Service::handle(input, *actor);
+            } catch (int status) { response_data["code"] = status; }
+            catch (...) { response_data["code"] = 503; }
+            callback(HttpResponse::newHttpJsonResponse(response_data));
+            return;
+        }
+        // Reserved server-issued IDs cannot be claimed via ordinary creation.
+        if (json && (!(*json)["groupId"].isInt() || (*json)["groupId"].asInt() >= 10000000)) {
+            response_data["code"] = 99;
+            callback(HttpResponse::newHttpJsonResponse(response_data));
+            return;
+        }
 		if (!json || !json->isMember("createUserName") || !json->isMember("groupId") || !json->isMember("groupName")) {
 			response_data["code"] = 99;
 			callback(HttpResponse::newHttpJsonResponse(response_data));

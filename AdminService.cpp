@@ -26,6 +26,7 @@
 #include "SystemNoticeService.h"
 #include "PlanService.h"
 #include "CircleService.h"
+#include "FlashService.h"
 #include "DriveService.h"
 #include <trantor/utils/ConcurrentTaskQueue.h>
 #include "ChatManageController.h"
@@ -764,6 +765,10 @@ void install()
     if (cluster::plan.core) {
         static trantor::EventLoopThread settlement;
         settlement.run();
+        settlement.getLoop()->runEvery(30.0, [] {
+            try { flash::Service::collect(); }
+            catch (...) { LOG_ERROR << "Flash expiry sweep failed; verify flash.sql"; }
+        });
         settlement.getLoop()->queueInLoop([] { runBatch(settlement.getLoop(), false); });
         static trantor::EventLoopThread planLoop;
         planLoop.run();
@@ -801,6 +806,21 @@ void install()
             --pendingDrive;
             reply(done,200,data);
         });
+    }, {Post});
+    app().registerHandler("/api/flash", [](const HttpRequestPtr &req, Callback &&cb) {
+        Value data;
+        try {
+            require(req->body().size() <= 65536);
+            const auto body = req->getJsonObject();
+            require(body != nullptr);
+            data = flash::Service::handle(
+                *body, req->attributes()->get<std::string>("verified-actor"));
+        } catch (int status) { data["code"]=status; }
+        catch (...) {
+            LOG_ERROR << "Flash operation failed; verify flash.sql";
+            data["code"]=503;
+        }
+        reply(cb,200,data);
     }, {Post});
     app().registerHandler("/api/circle", [](const HttpRequestPtr &req, Callback &&cb) {
         Value data;
