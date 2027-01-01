@@ -249,6 +249,8 @@ CREATE TABLE qx_drive_share(token TEXT PRIMARY KEY,entry_id TEXT,sender TEXT,aud
     call("a","list",J(),423);
     call("a","capacityShop",J(),423);
     call("a","capacityBuy",J(),423);
+    // Star Shell Mall capacity endpoint stays readable without drive gesture unlock
+    assert(call("a","mallCapacityShop")["extraGB"]==0);
     try{D::upload(q,"a","");assert(false);}catch(int e){assert(e==423);}
     try{D::download("a",string(32,'a'),"");assert(false);}catch(int e){assert(e==423);}
     l["op"]="lockVerify";
@@ -302,12 +304,19 @@ CREATE TABLE qx_drive_share(token TEXT PRIMARY KEY,entry_id TEXT,sender TEXT,aud
     buy["revision"]=2;
     result=D::handle(buy,"a","","2");
     assert(result["balance"]==230 && result["extraGB"]==25);
+    // Star Shell Mall direct purchase works even without drive gesture ticket (still enforces sessionVersion)
+    J mallBuy;mallBuy["op"]="mallCapacityBuy";mallBuy["sku"]=1;mallBuy["revision"]=2;mallBuy["beforeGB"]=25;
+    mallBuy["request"]=transfer::hash("mall buy");
+    try{D::handle(mallBuy,"a","","wrong_session");assert(false);}catch(int e){assert(e==401);}
+    result=D::handle(mallBuy,"a","","2");
+    assert(result["balance"]==80 && result["extraGB"]==40);
     offer["revision"]=2;offer["listed"]=false;
     D::manageProducts(offer,"admin");
     assert(call("a","capacityShop")["products"].empty());
-    buy["beforeGB"]=25;buy["request"]=transfer::hash("offline");reject(409);
-    assert(call("a","list")["quota"].asInt64()==drive::quota*6);
-    assert(call("a","capacityShop")["balance"]==230);
+    assert(call("a","mallCapacityShop")["products"].empty());
+    buy["beforeGB"]=40;buy["request"]=transfer::hash("offline");reject(409);
+    assert(call("a","list")["quota"].asInt64()==drive::quota*9);
+    assert(call("a","capacityShop")["balance"]==80);
     exec("INSERT INTO qx_drive SELECT 'full', 'a','','file','f','digest',5368709120,'ready',0,'full',0,0,''");
     q["parent"]="";q["request"]=transfer::hash("extra upload");q["op"]="status";
     D::upload(q,"a","");
