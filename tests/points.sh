@@ -278,6 +278,11 @@ int main(){
     J peers;peers["op"]="peerStyles";peers["group"]="1";
     assert(call("buyer6",peers)["rows"][0]["frame"]==2);
     assert(call("user15",peers)["rows"].empty());
+    sqlRun("INSERT INTO friendrelation VALUES (1,'buyer5','buyer6')");
+    J friendPeers;friendPeers["op"]="peerStyles";friendPeers["scope"]="friends";
+    auto fpRows=call("buyer6",friendPeers)["rows"];
+    assert(fpRows.size()==1 && fpRows[0]["account"]=="buyer5" && fpRows[0]["frame"]==2);
+    assert(call("user15",friendPeers)["rows"].empty());
     pack["suite"]=1;pack["amount"]=588;
     auto another=pack;another["key"]=string(32,'c');
     auto multi=concurrent("buyer6",pack,another);

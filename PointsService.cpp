@@ -142,6 +142,11 @@ Command parse(const Json::Value& q, const string& actor, const string& admin) {
     } else if (!actor.empty() && (c.op=="shop" || c.op=="effectLookup")) {
         return c;
     } else if (!actor.empty() && c.op=="peerStyles") {
+        const string scope=field(q,"scope");
+        if (scope=="friends") {
+            c.target="__friends__";
+            return c;
+        }
         c.target=field(q,"target");
         c.targetGroup=field(q,"group");
         valid(c.target.empty()!=c.targetGroup.empty() && c.target.size()<=200);

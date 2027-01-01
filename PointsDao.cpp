@@ -730,7 +730,12 @@ void peerStyles(Db& db,const Command& c,Result& out) {
     string query="SELECT DISTINCT l.userAccount,w.palette,w.wallpaper,w.bubble,w.frame,w.tap "
                  "FROM star_outfit w JOIN login l ON l.id=w.owner_id AND l.isBan=0 ";
     Args args;
-    if(!c.target.empty()) {
+    if(c.target=="__friends__") {
+        query+="WHERE EXISTS (SELECT 1 FROM friendrelation WHERE status=1 "
+               "AND ((fromUserId=? AND toUserId=l.userAccount) "
+               "OR (toUserId=? AND fromUserId=l.userAccount)))";
+        args={c.actor,c.actor};
+    } else if(!c.target.empty()) {
         query+="WHERE l.userAccount=? AND (l.userAccount=? "
                "OR EXISTS (SELECT 1 FROM friendrelation WHERE status=1 "
                "AND ((fromUserId=? AND toUserId=?) OR (fromUserId=? AND toUserId=?))) "
