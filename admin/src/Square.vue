@@ -11,6 +11,10 @@ const tabs: Record<string, string> = {
   author: '作者',
   config: '运营设置',
   tip: '打赏记录',
+  hub: '星圈管理',
+  topics: '话题热榜',
+  hubLog: '圈务记录',
+  appeal: '星圈申诉',
   audit: '操作记录',
 }
 const labels: Record<string, string> = {
@@ -74,7 +78,7 @@ async function fetchPage(more = false) {
   if (data.code !== 100) throw new Error('请检查星广场服务和数据库')
   rows.value = more ? [...rows.value, ...data.rows] : data.rows
   counts.value = data.counts
-  next.value = data.rows.length === 30
+  next.value = tab.value !== 'topics' && data.rows.length === 30
   if (!more) config.value = data.config
 }
 function load() {
@@ -119,6 +123,19 @@ function selectTarget(row: Data) {
   q.value = String(row.parent)
   rows.value = []
   load()
+}
+function members(row: Data) {
+  run(async () => {
+    const r = await request<Data>('square', {op:'list', kind:'hubMembers', id:row.id})
+    if(r.code!==100) throw new Error('无法读取成员')
+    row.people = r.rows
+  })
+}
+function toggleTopic(row: Data) {
+  const set = new Set<string>(config.value.featured)
+  if (set.has(row.tag)) set.delete(row.tag)
+  else set.add(row.tag)
+  pending.value = {op:'config',config:{...config.value,featured:[...set]}}
 }
 function moderate(row: Data, kind: string) {
   pending.value = { op: 'moderate', kind, id: row.id, on: !row.featured }
@@ -189,6 +206,10 @@ function view(row: Data, file: Data) {
               official: '调整官方认证',
               profile: '重置主页',
               verified: '调整认证',
+              mod:'调整星圈管理员',
+              freeze: '冻结星圈',
+              promote: '调整星圈推荐',
+              transfer: '转让星圈',
               ban: '调整禁言',
             } as Data
           )[pending.kind] || '保存运营设置'
@@ -267,6 +288,15 @@ function view(row: Data, file: Data) {
           /></label>
         </div>
       </template>
+      <template v-if="config.hubLimit !== undefined">
+        <h3>星圈与成长</h3>
+        <label><input type="checkbox" v-model="config.hubReview" /> 创建星圈需要审核</label>
+        <div class="grid">
+          <label>每人建圈上限（0 暂停创建）<input type="number" min="0" max="50" v-model.number="config.hubLimit" /></label>
+          <label>每日签到经验<input type="number" min="0" max="50" v-model.number="config.signXp" /></label>
+        </div>
+        <p>每日最多新建一个星圈。连续签到每满七天额外奖励 20 经验。兴趣分类和话题榜沿用上方配置。</p>
+      </template>
       <h3>发布限制与推荐权重</h3>
       <div class="grid">
         <label v-for="(v, k) in weights" :key="k"
@@ -320,6 +350,10 @@ function view(row: Data, file: Data) {
                 ? row.state
                   ? '已处理'
                   : '待处理'
+                : row.kindName === 'appeal'
+                  ? row.state ? '已回复' : '待处理'
+                  : row.kindName === 'hub' && row.state === 2
+                    ? '已冻结'
                 : ['正常', '待审核', '已下架', '已删除'][row.state]
             }}</span
           >
@@ -328,6 +362,31 @@ function view(row: Data, file: Data) {
           {{ row.category }} {{ row.body }} {{ row.reason }} {{ row.op }}
           {{ row.kind }} {{ row.target }} {{ row.val }}
         </p>
+        <template v-if="row.kindName==='topics'">
+          <p>近七天 {{row.authors}} 人发帖</p>
+          <button @click="toggleTopic(row)">{{row.featured?'取消话题推荐':'推荐到热搜'}}</button>
+        </template>
+        <p v-if="row.hub">星圈 #{{ row.hub }} · {{ row.format || '普通' }} {{ row.sealed ? ' · 私密' : '' }}</p>
+        <p v-if="row.kindName==='hubLog'">星圈 #{{row.parent}} {{row.post ? '帖子 #'+row.post : ''}}</p>
+        <template v-if="row.kindName==='appeal'">
+          <p>{{row.name}} · 星圈 #{{row.parent}}</p>
+          <button v-if="!row.state" @click="pending={op:'hubOps',kind:'resolve',id:row.id}">回复申诉（说明将发给申请人）</button>
+        </template>
+        <template v-if="row.kindName==='hub'">
+          <h3>{{row.name}} · {{row.closed?'私密':'公开'}} · {{row.members}} 人 · {{row.posts}} 帖</h3>
+          <p>{{row.bio}} {{row.rules}} {{row.notice}}</p>
+          <button @click="pending={op:'hubOps',kind:row.state?'approve':'freeze',id:row.id}">{{row.state?'通过或解冻':'冻结星圈'}}</button>
+          <button @click="pending={op:'hubOps',kind:'official',id:row.id,on:!row.official}">{{row.official?'取消官方认证':'设为官方星圈'}}</button>
+          <button @click="pending={op:'hubOps',kind:'promote',id:row.id,on:!row.promote}">{{row.promote?'取消推荐':'推荐星圈'}}</button>
+          <details @toggle="!row.people && members(row)"><summary>成员与管理员</summary>
+            <p v-for="m in row.people" :key="m.user">{{m.name}}（{{m.user}}） · Lv.{{m.level}} · {{({owner:'圈主',mod:'管理员',member:'成员',request:'待审核',invite:'邀请中',blocked:'黑名单'} as Data)[m.role]}}
+            <button v-if="['member','mod'].includes(m.role)" @click="pending={op:'hubOps',kind:'mod',id:row.id,target:m.user,on:m.role==='member'}">{{m.role==='member'?'任命管理员':'撤销管理员'}}</button></p>
+          </details>
+          <details><summary>转让圈主</summary>
+            <input v-model.trim="row.successor" maxlength="64" placeholder="现有成员的全信账号" />
+            <button :disabled="!row.successor" @click="pending={op:'hubOps',kind:'transfer',id:row.id,target:row.successor}">指定新圈主</button>
+          </details>
+        </template>
         <p v-if="row.run">
           消灭 BUG · 第{{ row.run.stage }}关 · {{ row.run.score }} 分 · 击杀
           {{ row.run.kills }} · {{ row.run.seconds }} 秒

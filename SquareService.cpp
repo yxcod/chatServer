@@ -176,6 +176,19 @@ struct Session
     }
     void notify(string who, string type, N post, string from)
     {
+        if (post)
+        {
+            auto m = dao.item(post);
+            auto d = parse(m.doc);
+            auto hid = num(d, "hub");
+            if (hid)
+            {
+                auto h = room(hid);
+                auto role = dao.edge(who, "hubRole", to_string(hid));
+                if (h["state"] != 0 || role == "blocked" || (h["closed"] == true && !member(role)))
+                    return;
+            }
+        }
         if (who.empty() || who == from || blocked(who, from))
             return;
         auto setting = dao.edge(who, "mute", type);
@@ -193,7 +206,15 @@ struct Session
         if ((type == "更新" && dao.edge(who, "follow", from) == "special") || !dao.edge(who, "push", type).empty())
             deliveries[type].push_back(who);
     }
+    map<pair<string, string>, bool> pairBlocks;
     bool blocked(string a, string b)
+    {
+        const auto pair = make_pair(a, b);
+        if (!pairBlocks.count(pair))
+            pairBlocks[pair] = checkBlock(a, b);
+        return pairBlocks[pair];
+    }
+    bool checkBlock(string a, string b)
     {
         if (a == b)
             return false;
@@ -251,8 +272,9 @@ struct Session
         N posts = 0, fans = 0;
         dao.read("SELECT COUNT(DISTINCT p.id),COUNT(DISTINCT e.owner) FROM qx_sq_item p "
                  "LEFT JOIN qx_sq_edge e ON e.target=CAST(p.id AS CHAR) AND e.kind='like' AND e.owner<>p.owner "
-                 "WHERE p.kind='post' AND p.owner=? AND p.state=0 AND p.parent=0 AND INSTR(p.doc,?)=0",
-                 {who, "\"private\":true"}, [&](Row &r) {
+                 "WHERE p.kind='post' AND p.owner=? AND p.state=0 AND p.parent=0 AND INSTR(p.doc,?)=0 AND "
+                 "INSTR(p.doc,?)=0",
+                 {who, "\"private\":true", "\"sealed\":true"}, [&](Row &r) {
                      posts = r.getInt64(1);
                      fans = r.getInt64(2);
                  });
@@ -281,9 +303,468 @@ struct Session
                         {me, kind, to_string(now - ms)}) < maxCount,
               429);
     }
+    // Membership and moderation live alongside existing square edges. A post's circle is immutable.
+    map<N, V> rooms;
+    bool member(const string &role)
+    {
+        return role == "owner" || role == "mod" || role == "member";
+    }
+    bool staff(const string &role)
+    {
+        return role == "owner" || role == "mod";
+    }
+    N day(N at)
+    {
+        return (at + 28800000) / 86400000;
+    }
+    V room(N id)
+    {
+        if (rooms.count(id))
+            return rooms[id];
+        auto m = dao.item(id);
+        check(m.kind == "hub", 404);
+        V h = parse(m.doc);
+        h["id"] = Json::Int64(id);
+        h["owner"] = m.owner;
+        h["state"] = m.state;
+        h["role"] = edge("hubRole", to_string(id));
+        return rooms[id] = h;
+    }
+    bool accessible(const V &h)
+    {
+        auto role = text(h, "role");
+        return admin || (h["state"] == 0 && role != "blocked" && (h["closed"] != true || member(role)));
+    }
+    void enrich(V &d)
+    {
+        auto hid = num(d, "hub");
+        if (hid)
+        {
+            auto h = room(hid);
+            d["hubName"] = h["name"];
+            d["manager"] = staff(text(h, "role"));
+            d["title"] = dao.edge(text(d["author"], "user"), "hubTitle", to_string(hid));
+        }
+        if (num(d, "best") &&
+            dao.one("SELECT id FROM qx_sq_item WHERE kind='comment' AND state=0 AND id=? AND parent=?",
+                    {to_string(num(d, "best")), to_string(num(d, "id"))})
+                .empty())
+            d.removeMember("best");
+        if (d["format"] == "连载")
+            d["subscribed"] = !edge("serial", to_string(num(d, "id"))).empty();
+    }
+    void writable(N id, bool publishing)
+    {
+        auto h = room(id);
+        auto r = text(h, "role");
+        check(accessible(h) && member(r), 403);
+        auto mute = edge("hubMute", to_string(id));
+        check(mute.empty() || stoll(mute) <= now, 403);
+        if (publishing)
+            check(h["staffOnly"] != true || staff(r), 403);
+    }
+    void message(const string &who, const string &msg, N hid, N pid = 0)
+    {
+        if (who == me || blocked(me, who) || !dao.edge(who, "mute", "星圈").empty())
+            return;
+        V n;
+        n["type"] = "星圈";
+        n["message"] = msg;
+        n["from"] = me;
+        n["hub"] = Json::Int64(hid);
+        if (!dao.edge(who, "push", "星圈").empty())
+            deliveries["星圈"].push_back(who);
+        dao.add({0, "notice", who, pid, now, 0, encode(n)});
+    }
+    V directory(const V &b, V out)
+    {
+        string q = text(b, "q", 90);
+        out["categories"] = config["categories"];
+        out["topics"] = arr();
+        map<string, set<string>> authors;
+        map<string, int> heat;
+        map<string, int> recent, counts, posts;
+        map<string, string> roles;
+        set<string> ignored;
+        dao.read("SELECT target,COUNT(*) FROM qx_sq_edge WHERE kind='hubRole' AND val IN ('owner','member','mod') "
+                 "GROUP BY target",
+                 {}, [&](Row &r) { counts[col(r, 1)] = int(r.getInt64(2)); });
+        dao.read("SELECT e.val,COUNT(*) FROM qx_sq_edge e JOIN qx_sq_item p ON e.target=CAST(p.id AS CHAR) WHERE "
+                 "e.kind='hubPost' AND p.state=0 AND p.stamp>? GROUP BY e.val",
+                 {to_string(now - 604800000)}, [&](Row &r) { posts[col(r, 1)] = int(r.getInt64(2)); });
+        dao.read("SELECT target,kind,val FROM qx_sq_edge WHERE owner=? AND kind IN ('hubRole','hubHide')", {me},
+                 [&](Row &r) {
+                     if (col(r, 2) == "hubRole")
+                         roles[col(r, 1)] = col(r, 3);
+                     else
+                         ignored.insert(col(r, 1));
+                 });
+        dao.read("SELECT target FROM qx_sq_edge WHERE owner=? AND kind='hubVisit' ORDER BY stamp DESC LIMIT 20",
+                 {me}, [&](Row &r) { recent[col(r, 1)] = 20 - int(recent.size()); });
+        for (auto &m : dao.items("kind='hub' AND state<3 ORDER BY id DESC", {}))
+        {
+            auto h = parse(m.doc);
+            auto k = to_string(m.id);
+            auto role = roles[k];
+            if (m.state && m.owner != me)
+                continue;
+            if (role == "blocked")
+                h["blocked"] = true;
+            if (!q.empty() && text(h, "name").find(q) == string::npos &&
+                encode(h["tags"]).find(q) == string::npos && k != q)
+                continue;
+            h["id"] = Json::Int64(m.id);
+            h["state"] = m.state;
+            h["role"] = role;
+            h["recent"] = recent[k];
+            h["members"] = counts[k];
+            h["activity"] = counts[k] + (h["closed"] == true && !member(role) ? 0 : posts[k] * 5);
+            rooms[m.id] = h;
+            if (!member(role))
+                h.removeMember("groups");
+            if (h["closed"] == true && !member(role))
+                for (auto f : {"groups", "notice", "rules"})
+                    h.removeMember(f);
+            h["suggest"] = prefs["personal"] != false && has(prefs["chosen"], text(h, "category"));
+            h["muted"] = ignored.count(k) > 0 || role == "blocked";
+            out["rows"].append(h);
+        }
+        set<string> hidden;
+        dao.read("SELECT target FROM qx_sq_edge WHERE owner=? AND kind='hideTag'", {me},
+                 [&](Row &r) { hidden.insert(col(r, 1)); });
+        if (b["onlyHubs"] == true)
+            return out;
+        for (auto &m : dao.items("kind='post' AND state=0 AND stamp>? ORDER BY id DESC LIMIT 1500",
+                                 {to_string(now - 604800000)}))
+        {
+            auto d = parse(m.doc);
+            if (d["private"] == true || d["sealed"] == true || ignored.count(to_string(num(d, "hub"))) ||
+                !visible(m, d))
+                continue;
+            for (auto &t : d["tags"])
+            {
+                auto s = t.asString();
+                if (hidden.count(s))
+                    continue;
+                if (authors[s].insert(m.owner).second)
+                    heat[s] += 1 + (now - m.stamp < 86400000 ? 4 : 0);
+            }
+        }
+        for (auto &t : config["featured"])
+            if (!has(config["hidden"], t.asString()) && !hidden.count(t.asString()))
+                heat[t.asString()] += 10000;
+        vector<pair<int, string>> list;
+        for (auto &e : heat)
+            list.emplace_back(e.second, e.first);
+        sort(list.rbegin(), list.rend());
+        for (auto &e : list)
+        {
+            V x;
+            x["tag"] = e.second;
+            x["authors"] = int(authors[e.second].size());
+            x["score"] = e.first;
+            out["topics"].append(x);
+            if (out["topics"].size() == 40)
+                break;
+        }
+        return out;
+    }
+    V roster(N id, V out)
+    {
+        auto key = to_string(id);
+        auto h = room(id);
+        auto role = text(h, "role");
+        check(admin || (accessible(h) && member(role)), 403);
+        map<string, V> people;
+        dao.read("SELECT e.owner,e.val,COALESCE(u.nickName,''),COALESCE(u.avatar,'') FROM qx_sq_edge e LEFT JOIN "
+                 "userinfo u ON u.userName=e.owner WHERE e.kind='hubRole' AND e.target=?",
+                 {key}, [&](Row &r) {
+                     auto u = col(r, 1), v = col(r, 2);
+                     if (!admin && !member(v) && !staff(role))
+                         return;
+                     auto &a = people[u];
+                     a["user"] = u;
+                     a["name"] = col(r, 3).empty() ? u : col(r, 3);
+                     a["avatar"] = col(r, 4);
+                     a["role"] = v;
+                 });
+        dao.read(
+            "SELECT owner,kind,val FROM qx_sq_edge WHERE target=? AND kind IN ('hubTitle','hubSign','hubMute')",
+            {key}, [&](Row &r) {
+                auto u = col(r, 1);
+                if (!people.count(u))
+                    return;
+                auto &a = people[u];
+                auto k = col(r, 2);
+                if (k == "hubSign")
+                    a["sign"] = parse(col(r, 3));
+                else
+                    a[k] = col(r, 3);
+            });
+        // Score only still-visible contributions. Enforce daily caps by contributor.
+        map<pair<string, N>, int> posts, replies, likes;
+        map<string, int> points;
+        dao.read("SELECT p.owner,p.stamp,p.doc FROM qx_sq_item p JOIN qx_sq_edge e ON e.target=CAST(p.id AS CHAR) "
+                 "AND e.kind='hubPost' WHERE e.val=? AND p.state=0 AND p.kind='post'",
+                 {key}, [&](Row &r) {
+                     auto u = col(r, 1);
+                     if (++posts[{u, day(r.getInt64(2))}] <= 3)
+                         points[u] += 10;
+                     if (parse(col(r, 3))["fine"] == true)
+                         points[u] += 50;
+                 });
+        dao.read("SELECT c.owner,c.stamp FROM qx_sq_item c JOIN qx_sq_item p ON c.parent=p.id JOIN qx_sq_edge e "
+                 "ON e.target=CAST(p.id AS CHAR) AND e.kind='hubPost' WHERE e.val=? AND p.state=0 AND c.state=0 "
+                 "AND c.kind='comment'",
+                 {key}, [&](Row &r) {
+                     auto u = col(r, 1);
+                     if (++replies[{u, day(r.getInt64(2))}] <= 10)
+                         points[u] += 2;
+                 });
+        dao.read("SELECT p.owner,l.stamp FROM qx_sq_item p JOIN qx_sq_edge e ON e.target=CAST(p.id AS CHAR) AND "
+                 "e.kind='hubPost' JOIN qx_sq_edge l ON l.target=e.target AND l.kind='like' WHERE e.val=? AND "
+                 "p.state=0 AND l.owner<>p.owner",
+                 {key}, [&](Row &r) {
+                     auto u = col(r, 1);
+                     if (++likes[{u, day(r.getInt64(2))}] <= 20)
+                         points[u]++;
+                 });
+        for (auto &pair : people)
+        {
+            auto &a = pair.second;
+            auto xp = points[pair.first] + a["sign"]["points"].asInt();
+            int level = 1;
+            for (int n : {20, 60, 150, 300, 600, 1200, 2500, 5000, 10000})
+                if (xp >= n)
+                    ++level;
+            a["xp"] = xp;
+            a["level"] = level;
+            a["checked"] = a["sign"]["day"].asInt64() == day(now);
+            a["medal"] = a["sign"]["streak"].asInt() >= 7 ? "七日之约"
+                         : level >= 5                     ? "活跃之星"
+                         : level >= 2                     ? "初露锋芒"
+                                                          : "";
+            out["rows"].append(a);
+        }
+        out["hub"] = h;
+        out["today"] = Json::Int64(day(now));
+        return out;
+    }
+    V hubAction(const V &b, N id, string k, string u, V out)
+    {
+        auto key = to_string(id);
+        if (k == "members")
+            return roster(id, out);
+        if (k == "visit")
+        {
+            check(accessible(room(id)), 403);
+            put("hubVisit", key, "1");
+            return out;
+        }
+        allowed();
+        if (k == "create")
+        {
+            auto name = text(b, "name", 64);
+            const auto letters =
+                count_if(name.begin(), name.end(), [](unsigned char c) { return (c & 0xc0) != 0x80; });
+            check(letters >= 2 && letters <= 16 && name.front() != ' ' && name.back() != ' ' &&
+                  name.find_first_of("\r\n\t") == string::npos);
+            rate("hub", 86400000, 1);
+            check(dao.count("SELECT COUNT(*) FROM qx_sq_item WHERE owner=? AND kind='hub' AND state<3", {me}) <
+                      num(config, "hubLimit", 3),
+                  429);
+            check(dao.one("SELECT val FROM qx_sq_edge WHERE owner='' AND kind='hubName' AND target=? FOR UPDATE",
+                          {name})
+                      .empty(),
+                  409);
+            V h;
+            h["name"] = name;
+            h["bio"] = text(b, "bio", 600);
+            h["category"] = text(b, "category", 60);
+            check(has(config["categories"], text(h, "category")));
+            h["tags"] = strings(b["tags"], 5, 60);
+            h["rules"] = text(b, "rules", 900);
+            h["closed"] = b["closed"] == true;
+            h["approval"] = h["closed"] == true || b["approval"] == true;
+            h["cover"] = int(num(b, "cover") % 4);
+            safe(encode(h));
+            int state = config["hubReview"] == true || name.find("官方") != string::npos ? 1 : 0;
+            auto created = dao.add({0, "hub", me, 0, now, state, encode(h)});
+            put("hubRole", to_string(created), "owner");
+            dao.put({"", "hubName", name, to_string(created), now});
+            out["id"] = Json::Int64(created);
+            out["pending"] = state == 1;
+            return out;
+        }
+        auto h = room(id);
+        auto r = text(h, "role");
+        auto owner = text(h, "owner");
+        auto v = text(b, "val", 1000);
+        if (k == "appeal")
+        {
+            check(!v.empty());
+            rate("appeal", 86400000, 3);
+            V x;
+            x["body"] = v;
+            x["name"] = h["name"];
+            dao.add({0, "appeal", me, id, now, 0, encode(x)});
+            return out;
+        }
+        check(h["state"] == 0, 403);
+        if (k == "join")
+        {
+            check(r.empty() || r == "invite", 403);
+            check(!blocked(me, owner), 403);
+            bool wait = h["approval"] == true && r != "invite";
+            put("hubRole", key, wait ? "request" : "member");
+            if (wait)
+                message(owner, me + " 申请加入 " + text(h, "name"), id);
+            return out;
+        }
+        if (k == "leave")
+        {
+            check(r != "owner" && r != "blocked", 403);
+            put("hubRole", key, "");
+            put("hubTitle", key, "");
+            return out;
+        }
+        if (k == "hide")
+        {
+            put("hubHide", key, v.empty() ? "" : "1");
+            return out;
+        }
+
+        writable(id, false);
+        if (k == "sign")
+        {
+            auto raw = edge("hubSign", key);
+            auto a = raw.empty() ? V() : parse(raw);
+            auto today = day(now);
+            if (a["day"].asInt64() == today)
+                return out;
+            int n = a["day"].asInt64() == today - 1 ? a["streak"].asInt() + 1 : 1;
+            a["day"] = Json::Int64(today);
+            a["total"] = a["total"].asInt() + 1;
+            a["streak"] = n;
+            a["points"] = a["points"].asInt() + int(num(config, "signXp", 5)) + (n % 7 == 0 ? 20 : 0);
+            put("hubSign", key, encode(a));
+            return out;
+        }
+        if (k == "groupApply")
+        {
+            check(!v.empty() && has(h["groups"], v));
+            check(dao.count(
+                      "SELECT COUNT(*) FROM qx_sq_edge WHERE owner=? AND kind='groupAsk' AND target=? AND stamp>?",
+                      {me, v, to_string(now - 86400000)}) == 0,
+                  429);
+            auto host = dao.one("SELECT creatorId FROM groupChat WHERE groupId=? AND isActive=1", {v});
+            check(!host.empty() && host != me && !blocked(me, host), 403);
+            message(host, me + " 申请加入关联群 " + v + "，请在群管理中邀请该账号", id);
+            put("groupAsk", v, "1");
+            return out;
+        }
+        check(staff(r), 403);
+        if (k == "settings")
+        {
+            auto m = dao.item(id, true);
+            auto x = parse(m.doc);
+            x["notice"] = text(b, "notice", 900);
+            x["rules"] = text(b, "rules", 900);
+            x["bio"] = text(b, "bio", 600);
+            x["staffOnly"] = b["staffOnly"] == true;
+            x["approval"] = x["closed"] == true || b["approval"] == true;
+            x["cover"] = int(num(b, "cover") % 4);
+            if (r == "owner")
+            {
+                auto groups = strings(b["groups"], 6, 32);
+                for (auto &g : groups)
+                    check(g.asString().find_first_not_of("0123456789") == string::npos &&
+                              dao.one("SELECT creatorId FROM groupChat WHERE groupId=? AND isActive=1",
+                                      {g.asString()}) == me,
+                          403);
+                x["groups"] = groups;
+            }
+            safe(encode(x));
+            dao.exec("UPDATE qx_sq_item SET doc=? WHERE id=?", {encode(x), key});
+        }
+        else
+        {
+            check(!u.empty() && u != me && u != owner &&
+                      dao.one("SELECT userName FROM userinfo WHERE userName=?", {u}) == u,
+                  403);
+            auto old = dao.edge(u, "hubRole", key);
+            if (k == "invite")
+                check(dao.count("SELECT COUNT(*) FROM qx_sq_item WHERE kind='hubLog' AND owner=? AND stamp>?",
+                                {me, to_string(now - 60000)}) < 20,
+                      429);
+            check(old != "mod" || r == "owner", 403);
+            string next = old;
+            if (k == "approve" || k == "reject")
+            {
+                check(old == "request");
+                next = k == "approve" ? "member" : "";
+            }
+            else if (k == "invite")
+            {
+                check(old.empty() && !blocked(u, me));
+                next = "invite";
+            }
+            else if (k == "unblock")
+            {
+                check(old == "blocked");
+                next = "";
+            }
+            else
+            {
+                check(member(old));
+                if (k == "title")
+                {
+                    check(v.size() <= 60);
+                    safe(v);
+                    dao.put({u, "hubTitle", key, v, now});
+                }
+                else if (k == "mute")
+                {
+                    auto hours = num(b, "hours");
+                    check(hours <= 720);
+                    dao.put({u, "hubMute", key, hours ? to_string(now + hours * 3600000) : "", now});
+                }
+                else if (k == "kick" || k == "block")
+                {
+                    next = k == "kick" ? "" : "blocked";
+                    dao.put({u, "hubTitle", key, "", now});
+                }
+                else
+                {
+                    check(r == "owner", 403);
+                    if (k == "transfer")
+                    {
+                        dao.exec("UPDATE qx_sq_item SET owner=? WHERE id=?", {u, key});
+                        put("hubRole", key, "member");
+                        next = "owner";
+                    }
+                    else
+                    {
+                        check(k == "mod");
+                        next = old == "mod" ? "member" : "mod";
+                    }
+                }
+            }
+            dao.put({u, "hubRole", key, next, now});
+            message(u, k == "invite" ? "邀请你加入星圈" : "你的圈内权限已更新", id);
+        }
+        V log;
+        log["kind"] = k;
+        log["target"] = u;
+        dao.add({0, "hubLog", me, id, now, 0, encode(log)});
+        return out;
+    }
+
     bool visible(const ItemModel &m, const V &d)
     {
         if (m.kind != "post" || m.state != 0)
+            return false;
+        if (num(d, "hub") && !accessible(room(num(d, "hub"))))
             return false;
         if (admin || me == m.owner)
             return true;
@@ -364,6 +845,7 @@ struct Session
             preload({id});
         for (auto &k : counters[id].getMemberNames())
             d[k] = counters[id][k];
+        enrich(d);
         if (num(d, "source"))
         {
             try
@@ -379,8 +861,24 @@ struct Session
             }
         }
     }
+    void serialNotice(const ItemModel &parent, const string &from)
+    {
+        if (parent.owner != from || parent.state != 0)
+            return;
+        auto d = parse(parent.doc);
+        if (d["format"] != "连载")
+            return;
+        Args subs;
+        dao.read("SELECT owner FROM qx_sq_edge WHERE kind='serial' AND target=?", {to_string(parent.id)},
+                 [&](Row &r) { subs.push_back(col(r, 1)); });
+        for (auto &u : subs)
+            if (d["private"] != true || !dao.edge(u, "follow", from).empty())
+                notify(u, "连载更新", parent.id, from);
+    }
     void fanout(const ItemModel &m, const V &d)
     {
+        if (d["sealed"] == true)
+            return;
         Args users;
         dao.read("SELECT owner FROM qx_sq_edge WHERE kind='follow' AND target=? AND val<>'silent'", {m.owner},
                  [&](Row &r) { users.push_back(col(r, 1)); });
@@ -533,6 +1031,14 @@ struct Session
                 {me, target}, [&](Row &r) { accounts[col(r, 1)] = col(r, 2); });
             check(accounts.count(me) && accounts.count(target) && accounts[me] != accounts[target], 403);
         }
+        if (admin && op == "hubOps")
+            dao.item(id, true);
+        if (!admin && (op == "hub" || op == "publish" || op == "comment" || op == "thread"))
+        {
+            if (op == "hub" && id && kind != "members")
+                check(dao.item(id, true).kind == "hub", 404);
+            check(!dao.one("SELECT userName FROM userinfo WHERE userName=? FOR UPDATE", {me}).empty(), 403);
+        }
         auto conf = dao.edge("", "config", "1");
         config = conf.empty() ? defaults() : parse(conf);
         if (!config.isMember("tipPrices"))
@@ -540,6 +1046,12 @@ struct Session
             config["tips"] = true;
             config["tipCap"] = 2000;
             config["tipPrices"] = parse("[1,6,18,66,188,520]");
+        }
+        if (!config.isMember("hubLimit"))
+        {
+            config["hubLimit"] = 3;
+            config["signXp"] = 5;
+            config["hubReview"] = false;
         }
         V out;
         out["code"] = 100;
@@ -550,6 +1062,73 @@ struct Session
         check(uid == me, 403);
         const auto pref = edge("prefs", "1");
         prefs = pref.empty() ? V(Json::objectValue) : parse(pref);
+        if (op == "directory")
+            return directory(b, out);
+        if (op == "hub")
+            return hubAction(b, id, kind, target, out);
+        if (op == "thread")
+        {
+            allowed();
+            auto d = post(id, true);
+            auto h = num(d, "hub");
+            bool mine = d["author"]["user"] == me;
+            if (kind == "subscribe")
+            {
+                check(d["format"] == "连载");
+                put("serial", key, b["on"] == true ? "1" : "");
+                return out;
+            }
+            if (kind == "read")
+            {
+                auto m = dao.item(num(b, "comment"));
+                check(m.parent == id && m.kind == "comment" && m.state == 0);
+                put("bookmarkFloor", key,
+                    to_string(
+                        dao.count("SELECT COUNT(*) FROM qx_sq_item WHERE parent=? AND kind='comment' AND id<=?",
+                                  {key, to_string(m.id)})));
+                return out;
+            }
+            if (h)
+                writable(h, false);
+            auto raw = parse(dao.item(id).doc);
+            if (kind == "best")
+            {
+                check(mine && d["format"] == "提问", 403);
+                auto m = dao.item(num(b, "comment"));
+                check(m.kind == "comment" && m.parent == id && m.state == 0 && m.owner != me &&
+                      !blocked(me, m.owner));
+                raw["best"] = Json::Int64(m.id);
+                notify(m.owner, "采纳", id, me);
+            }
+            else if (kind == "flash")
+            {
+                check(mine, 403);
+                auto fid = num(b, "room");
+                check(dao.one("SELECT creator FROM qx_flash_room WHERE id=? AND state='live' AND expires>?",
+                              {to_string(fid), to_string(now)}) == me,
+                      403);
+                auto meta = parse(dao.one("SELECT meta FROM qx_flash_room WHERE id=? AND state='live' FOR UPDATE",
+                                          {to_string(fid)}));
+                check(meta["owner"] == me && meta["valid"].asInt64() > now, 409);
+                raw["flashUntil"] = meta["valid"];
+                raw["flash"] = Json::Int64(fid);
+            }
+            else
+            {
+                check(h && staff(text(room(h), "role")), 403);
+                check(kind == "fine" || kind == "top" || kind == "remove");
+                if (kind == "remove")
+                    dao.exec("UPDATE qx_sq_item SET state=2 WHERE id=?", {key});
+                else
+                    raw[kind] = b["on"] == true;
+                V log;
+                log["kind"] = kind;
+                log["post"] = Json::Int64(id);
+                dao.add({0, "hubLog", me, h, now, 0, encode(log)});
+            }
+            dao.exec("UPDATE qx_sq_item SET doc=? WHERE id=?", {encode(raw), key});
+            return out;
+        }
         if (op == "tip")
             return reward(b, id, target, accounts, out);
         if (op == "tipInfo")
@@ -829,17 +1408,66 @@ struct Session
         {
             auto d = post(id);
             stats(d);
-            out["item"] = d;
-            auto before = num(b, "before", INT64_MAX);
-            for (auto &m : dao.items("kind='comment' AND parent=? AND state=0 AND id<? ORDER BY id DESC LIMIT 60",
-                                     {key, to_string(before)}))
+            if (num(d, "flash"))
             {
-                out["before"] = Json::Int64(m.id);
+                auto meta = dao.one("SELECT meta FROM qx_flash_room WHERE id=? AND state='live' AND expires>?",
+                                    {to_string(num(d, "flash")), to_string(now)});
+                if (!meta.empty())
+                {
+                    auto x = parse(meta);
+                    if (x["valid"] == d["flashUntil"] && x["valid"].asInt64() > now &&
+                        x["owner"] == d["author"]["user"])
+                        d["ticket"] = x["invite"];
+                }
+            }
+            out["item"] = d;
+            out["marker"] = edge("bookmarkFloor", key);
+            auto before = num(b, "before", INT64_MAX);
+            bool asc = b["asc"] == true;
+            Args bind{key};
+            string cond = "kind='comment' AND parent=? AND state=0";
+            if (b["only"] == true)
+            {
+                cond += " AND owner=?";
+                bind.push_back(text(d["author"], "user"));
+            }
+            if (num(b, "floor"))
+            {
+                auto pos = dao.items("kind='comment' AND parent=? ORDER BY id LIMIT 1 OFFSET " +
+                                         to_string(num(b, "floor") - 1),
+                                     {key});
+                check(!pos.empty(), 400);
+                before = pos.front().id - 1;
+                asc = true;
+            }
+            if (asc && !b.isMember("before") && !num(b, "floor"))
+                before = 0;
+            bind.push_back(to_string(before));
+            auto page = dao.items(
+                cond + (asc ? " AND id>? ORDER BY id LIMIT 60" : " AND id<? ORDER BY id DESC LIMIT 60"), bind);
+            map<N, N> floors;
+            if (!page.empty())
+            {
+                auto limits = minmax(page.front().id, page.back().id);
+                N index = dao.count("SELECT COUNT(*) FROM qx_sq_item WHERE kind='comment' AND parent=? AND id<?",
+                                    {key, to_string(limits.first)});
+                dao.read("SELECT id FROM qx_sq_item WHERE kind='comment' AND parent=? AND id BETWEEN ? AND ? "
+                         "ORDER BY id",
+                         {key, to_string(limits.first), to_string(limits.second)},
+                         [&](Row &r) { floors[r.getInt64(1)] = ++index; });
+            }
+            for (auto &m : page)
+            {
+                if (page.size() == 60)
+                    out["before"] = Json::Int64(m.id);
                 if (blocked(me, m.owner))
                     continue;
                 auto c = parse(m.doc);
                 c["id"] = Json::Int64(m.id);
                 c["author"] = person(m.owner);
+                c["floor"] = Json::Int64(floors[m.id]);
+                if (num(d, "hub"))
+                    c["title"] = dao.edge(m.owner, "hubTitle", to_string(num(d, "hub")));
                 c["stamp"] = Json::Int64(m.stamp);
                 c["liked"] = edge("like", to_string(m.id));
                 c["likes"] = Json::Int64(dao.count(
@@ -898,6 +1526,19 @@ struct Session
                 auto from = text(n, "from");
                 if (blocked(me, from))
                     continue;
+                if (m.parent)
+                {
+                    try
+                    {
+                        post(m.parent);
+                    }
+                    catch (int e)
+                    {
+                        if (e == 404)
+                            continue;
+                        throw;
+                    }
+                }
                 n["id"] = Json::Int64(m.id);
                 n["post"] = Json::Int64(m.parent);
                 n["author"] = person(from);
@@ -946,6 +1587,8 @@ struct Session
         {
             rate("comment", 60000, 20);
             auto p = post(id, true);
+            if (num(p, "hub"))
+                writable(num(p, "hub"), false);
             check(p["allowComment"] == true, 403);
             auto owner = text(p["author"], "user");
             auto userPrefs = dao.edge(owner, "prefs", "1");
@@ -971,6 +1614,30 @@ struct Session
             d["allowShare"] = b["allowShare"] != false;
             d["allowComment"] = b["allowComment"] != false;
             d["private"] = b["private"] == true;
+            N hid = num(b, "hub");
+            if (id)
+            {
+                auto m = dao.item(id, true);
+                check(m.kind == "post" && m.owner == me, 403);
+                hid = num(parse(m.doc), "hub");
+            }
+            if (hid)
+            {
+                writable(hid, true);
+                d["hub"] = Json::Int64(hid);
+                if (room(hid)["closed"] == true)
+                {
+                    d["sealed"] = true;
+                    d["allowShare"] = false;
+                }
+            }
+            if (!id)
+            {
+                auto f = text(b, "format");
+                check(f.empty() || f == "普通" || f == "连载" || f == "提问");
+                if (!f.empty())
+                    d["format"] = f;
+            }
             safe(encode(d["tags"]));
             safe(d["city"].asString());
             ref = num(b, "source");
@@ -1006,7 +1673,8 @@ struct Session
                 auto m = dao.item(id, true);
                 check(m.owner == me && m.kind == "post" && m.state < 2 && m.parent == ref, 403);
                 auto prior = parse(m.doc);
-                for (auto k : {"options", "multi", "until", "pinned", "featured", "run"})
+                for (auto k : {"options", "multi", "until", "pinned", "featured", "run", "format", "top", "fine",
+                               "best", "flash", "flashUntil"})
                     if (prior.isMember(k))
                         d[k] = prior[k];
                 d["edited"] = true;
@@ -1024,6 +1692,8 @@ struct Session
             dao.exec("UPDATE qx_sq_item SET doc=?,state=? WHERE id=?", {doc, to_string(state), key});
         else
             id = dao.add({0, comment ? "comment" : "post", me, ref, now, state, doc});
+        if (num(d, "hub"))
+            put("hubPost", to_string(id), to_string(num(d, "hub")));
         attach(d["media"], id, comment ? 1 : config["images"].asInt());
         put("nonce", nonce, to_string(id));
         if (d.isMember("edited"))
@@ -1043,7 +1713,9 @@ struct Session
         {
             if (comment)
             {
-                notify(dao.item(ref).owner, "评论", ref, me);
+                auto parent = dao.item(ref);
+                serialNotice(parent, me);
+                notify(parent.owner, "评论", ref, me);
                 if (d.isMember("to"))
                     notify(d["to"].asString(), "回复", ref, me);
             }
@@ -1061,7 +1733,7 @@ struct Session
         N before = num(b, "before", INT64_MAX);
         map<string, set<string>> filters;
         dao.read("SELECT kind,target FROM qx_sq_edge WHERE owner=? AND kind IN "
-                 "('hideTag','topic','word','follow','hide','view')",
+                 "('hideTag','topic','word','follow','hide','view','hubHide')",
                  {me}, [&](Row &r) { filters[col(r, 1)].insert(col(r, 2)); });
         map<string, double> interests;
         bool personal = channel == "recommend" && prefs["personal"] != false;
@@ -1082,6 +1754,20 @@ struct Session
         }
         string where = "kind='post' AND state=0 AND id<?";
         Args args{to_string(before)};
+        auto hid = num(b, "hub");
+        if (hid)
+        {
+            auto h = room(hid);
+            check(accessible(h), 403);
+            if (!member(text(h, "role")))
+                h.removeMember("groups");
+            h["members"] = Json::Int64(dao.count("SELECT COUNT(*) FROM qx_sq_edge WHERE kind='hubRole' AND val IN "
+                                                 "('member','mod','owner') AND target=?",
+                                                 {to_string(hid)}));
+            out["hub"] = h;
+            where += " AND id IN (SELECT target FROM qx_sq_edge WHERE kind='hubPost' AND val=?)";
+            args.push_back(to_string(hid));
+        }
         if (!tag.empty())
         {
             where += " AND INSTR(doc,?)>0";
@@ -1145,6 +1831,11 @@ struct Session
                 return out;
             where += " AND id IN (" + slots + ")";
         }
+        if (channel == "fine")
+        {
+            where += " AND INSTR(doc,?)>0";
+            args.push_back("\"fine\":true");
+        }
         if (!q.empty())
         {
             where += " AND INSTR(doc,?)>0";
@@ -1158,6 +1849,22 @@ struct Session
         vector<Hit> hits;
         map<string, int> topics;
         auto rows = dao.items(where + " ORDER BY id DESC LIMIT 30", args);
+        if (hid && !b.isMember("before") && channel != "fine" && q.empty() && !b.isMember("ids"))
+        {
+            out["pins"] = arr();
+            for (auto &m : dao.items("kind='post' AND state=0 AND id IN (SELECT target FROM qx_sq_edge WHERE "
+                                     "kind='hubPost' AND val=?) AND INSTR(doc,?)>0 ORDER BY id DESC LIMIT 5",
+                                     {to_string(hid), "\"top\":true"}))
+            {
+                auto d = parse(m.doc);
+                if (!visible(m, d))
+                    continue;
+                V pin;
+                pin["id"] = Json::Int64(m.id);
+                pin["body"] = d["body"];
+                out["pins"].append(pin);
+            }
+        }
         Args ids;
         for (auto &m : rows)
             ids.push_back(to_string(m.id));
@@ -1169,6 +1876,10 @@ struct Session
             auto d = parse(m.doc);
             auto id = to_string(m.id);
             if (!visible(m, d) || (!tag.empty() && !has(d["tags"], tag)))
+                continue;
+            if (num(d, "hub") && !hid && filters["hubHide"].count(to_string(num(d, "hub"))))
+                continue;
+            if (channel == "fine" && d["fine"] != true)
                 continue;
             if (channel == "city" && (text(prefs, "city").empty() || prefs["city"] != d["city"]))
                 continue;
@@ -1195,9 +1906,13 @@ struct Session
                            d["shares"].asDouble() * config["forward"].asInt() + 1) /
                           pow(1 + hours / 12, 1.2);
             double score = channel == "hot" ? heat : 0;
+            if (hid && d["top"] == true)
+                score += 1000000;
             if (personal)
             {
                 score = heat + interests[text(d, "category")] + config["fresh"].asInt() / (1 + hours);
+                if (num(d, "hub") && member(text(room(num(d, "hub")), "role")))
+                    score += config["interest"].asInt();
                 if (filters["follow"].count(author))
                     score += config["follow"].asInt();
                 if (filters["view"].count(id))
@@ -1205,7 +1920,8 @@ struct Session
             }
             for (auto &t : d["tags"])
             {
-                topics[t.asString()] += 1 + int(heat);
+                if (d["sealed"] != true && d["private"] != true)
+                    topics[t.asString()] += 1 + int(heat);
                 if (personal && filters["topic"].count(t.asString()))
                     score += config["interest"].asInt();
             }
@@ -1261,9 +1977,52 @@ struct Session
             check(id && out["data"] != "", 404);
             return out;
         }
+        if (op == "list" && kind == "hubMembers")
+            return roster(id, out);
         if (op != "list")
             check(!text(b, "reason", 300).empty());
-        if (op == "config")
+        if (op == "hubOps")
+        {
+            auto m = dao.item(id, true);
+            auto h = parse(m.doc);
+            if (kind == "resolve")
+            {
+                check(m.kind == "appeal");
+                check(m.state == 0, 409);
+                dao.exec("UPDATE qx_sq_item SET state=2 WHERE id=?", {key});
+                V n;
+                n["type"] = "系统";
+                n["from"] = m.owner;
+                n["message"] = "申诉处理结果 · " + text(b, "reason", 300);
+                dao.add({0, "notice", m.owner, 0, now, 0, encode(n)});
+            }
+            else
+            {
+                check(m.kind == "hub");
+                if (kind == "official" || kind == "promote")
+                    h[kind] = b["on"] == true;
+                else if (kind == "mod")
+                {
+                    auto role = dao.edge(target, "hubRole", key);
+                    check(role == "mod" || role == "member");
+                    dao.put({target, "hubRole", key, b["on"] == true ? "mod" : "member", now});
+                }
+                else if (kind == "transfer")
+                {
+                    check(!target.empty() && target != m.owner && member(dao.edge(target, "hubRole", key)));
+                    dao.put({m.owner, "hubRole", key, "member", now});
+                    dao.put({target, "hubRole", key, "owner", now});
+                    dao.exec("UPDATE qx_sq_item SET owner=? WHERE id=?", {target, key});
+                }
+                else
+                {
+                    check(kind == "freeze" || kind == "approve");
+                    dao.exec("UPDATE qx_sq_item SET state=? WHERE id=?", {kind == "freeze" ? "2" : "0", key});
+                }
+                dao.exec("UPDATE qx_sq_item SET doc=? WHERE id=?", {encode(h), key});
+            }
+        }
+        else if (op == "config")
         {
             auto c = b["config"];
             check(c.isObject());
@@ -1271,6 +2030,9 @@ struct Session
             for (auto k : {"words", "categories", "featured", "hidden"})
                 next[k] = strings(c[k], k == string("words") ? 100 : 40, 60);
             check(!next["categories"].empty());
+            for (auto k : {"hubLimit", "signXp", "hubReview"})
+                next[k] = c.isMember(k) ? c[k] : config[k];
+            check(num(next, "hubLimit") <= 50 && num(next, "signXp") <= 50 && next["hubReview"].isBool());
             next["review"] = c["review"] == true;
             for (auto field : {"tipPrices", "tipCap", "tips"})
                 next[field] = c.isMember(field) ? c[field] : config[field];
@@ -1319,6 +2081,7 @@ struct Session
                         fanout(m, d);
                     if (m.kind == "comment")
                     {
+                        serialNotice(dao.item(m.parent), m.owner);
                         notify(dao.item(m.parent).owner, "评论", m.parent, m.owner);
                         if (d.isMember("to"))
                             notify(d["to"].asString(), "回复", m.parent, m.owner);
@@ -1349,10 +2112,15 @@ struct Session
             log["reason"] = text(b, "reason", 300);
             if (op == "config")
             {
+                log["signXp"] = config["signXp"];
+                log["hubLimit"] = config["hubLimit"];
+                log["hubReview"] = config["hubReview"];
                 log["tips"] = config["tips"];
                 log["tipCap"] = config["tipCap"];
                 log["tipPrices"] = config["tipPrices"];
             }
+            if (op == "hubOps")
+                log["on"] = b["on"];
             if (op == "author")
                 log["val"] = text(b, "val", 80);
             dao.add({0, "audit", me, id, now, 0, encode(log)});
@@ -1365,6 +2133,19 @@ struct Session
         out["counts"]["pending"] =
             Json::Int64(dao.count("SELECT COUNT(*) FROM qx_sq_item WHERE state=1 AND kind IN ('post','comment')"));
         auto q = text(b, "q", 90);
+        if (kind == "topics")
+        {
+            auto result = directory(b, out);
+            out["rows"] = result["topics"];
+            for (auto &row : out["rows"])
+            {
+                row["kindName"] = "topics";
+                row["owner"] = row["tag"];
+                row["state"] = 0;
+                row["featured"] = has(config["featured"], row["tag"].asString());
+            }
+            return out;
+        }
         if (kind == "author")
         {
             dao.read("SELECT owner,kind,val FROM qx_sq_edge WHERE kind IN ('ban','verified','official','profile') "
@@ -1379,7 +2160,8 @@ struct Session
                      });
             return out;
         }
-        check(set<string>{"post", "comment", "report", "audit", "pending", "tip"}.count(kind));
+        check(set<string>{"post", "comment", "report", "audit", "pending", "tip", "hub", "hubLog", "appeal"}.count(
+            kind));
         auto clause = kind == "pending" ? "state=1 AND kind IN ('post','comment')" : string("kind='") + kind + "'";
         for (auto &m : dao.items(
                  clause + " AND id<? AND (INSTR(doc,?)>0 OR INSTR(owner,?)>0 OR id=?) ORDER BY id DESC LIMIT 30",
@@ -1389,6 +2171,16 @@ struct Session
             V x = parse(m.doc);
             x["id"] = Json::Int64(m.id);
             x["kindName"] = m.kind;
+            if (m.kind == "hub")
+            {
+                x["members"] = Json::Int64(dao.count("SELECT COUNT(*) FROM qx_sq_edge WHERE kind='hubRole' AND "
+                                                     "target=? AND val IN ('owner','mod','member')",
+                                                     {to_string(m.id)}));
+                x["posts"] =
+                    Json::Int64(dao.count("SELECT COUNT(*) FROM qx_sq_edge e JOIN qx_sq_item p ON p.id=e.target "
+                                          "WHERE e.kind='hubPost' AND e.val=? AND p.state=0",
+                                          {to_string(m.id)}));
+            }
             x["owner"] = m.owner;
             x["parent"] = Json::Int64(m.parent);
             x["stamp"] = Json::Int64(m.stamp);
