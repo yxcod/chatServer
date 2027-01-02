@@ -92,6 +92,10 @@ int main(){
  INSERT INTO bh_run VALUES(1,5,4096,200,123,100,0,125);
  CREATE TABLE userinfo(userName TEXT,nickName TEXT,avatar TEXT);
  INSERT INTO userinfo VALUES('a','Alice',''),('b','Bob',''),('c','Carol','');
+ CREATE TABLE groupChat(groupId TEXT,creatorId TEXT,isActive INT);
+ INSERT INTO groupChat VALUES('1234','a',1),('4567','c',1);
+ CREATE TABLE qx_flash_room(id INTEGER,creator TEXT,state TEXT,expires INTEGER,meta TEXT);
+ INSERT INTO qx_flash_room VALUES(77,'a','live',1900000000000,'{"valid":1800000000000,"owner":"a","invite":"testInvite"}');
  CREATE TABLE userBlock(blockerUserName TEXT,blockedUserName TEXT);
  )");
  auto call=[](string actor,string op,J b=J(),int expected=100){
@@ -184,6 +188,62 @@ int main(){
  call("admin","moderate",a);upload["id"]=a["id"];
  assert(call("a","media",upload)["data"].asString().size()==524288);
  upload["part"]=0;upload["target"]="video_12345678901234567";call("b","upload",upload,429);
+ rules["config"]["review"]=false;call("admin","config",rules);
+ nowMs+=90000000;
+ // Exercise private circles through the same handlers used by the clients.
+ J h;h["kind"]="create";h["name"]="摄影交流";h["category"]="游戏";h["closed"]=true;
+ auto hid=call("a","hub",h)["id"];assert(hid.asInt()>0);
+ call("b","hub",h,409);
+ J jo;jo["id"]=hid;jo["kind"]="join";call("b","hub",jo);
+ J req;req["hub"]=hid;call("b","feed",req,403);
+ J p1;p1["category"]="游戏";p1["body"]="问题";p1["hub"]=hid;p1["format"]="提问";p1["nonce"]="ask-one";
+ p1["tags"].append("测试话题");
+ J piece;piece["target"]="private_media_file_123456";piece["data"]="YWJj";call("a","upload",piece);
+ J img;img["type"]="image";img["key"]=piece["target"];img["parts"]=1;p1["media"].append(img);
+ auto pid1=call("a","publish",p1)["id"];
+ piece["id"]=pid1;call("b","media",piece,404);
+ J item;item["id"]=pid1;call("b","detail",item,404);
+ J manage;manage["id"]=hid;manage["kind"]="approve";manage["target"]="b";
+ call("c","hub",manage,403);call("a","hub",manage);
+ assert(call("b","media",piece)["data"]=="YWJj");
+ auto stream=call("b","feed",req);assert(stream["rows"].size()==1&&stream["rows"][0]["allowShare"]==false);
+ jo["kind"]="sign";call("b","hub",jo);call("b","hub",jo);
+ jo["kind"]="members";auto board=call("b","hub",jo)["rows"];assert(board.size()==2&&board[1]["xp"]==5);
+ J link;link["kind"]="settings";link["id"]=hid;link["groups"].append("4567");call("a","hub",link,403);
+ link["groups"][0]="1234";call("a","hub",link);J ask=jo;ask["kind"]="groupApply";ask["val"]="1234";
+ call("c","hub",ask,403);call("b","hub",ask);call("b","hub",ask,429);
+ J flash=item;flash["kind"]="flash";flash["room"]=77;call("b","thread",flash,403);call("a","thread",flash);
+ assert(call("b","detail",item)["item"]["ticket"]=="testInvite");call("c","detail",item,404);
+ exec("UPDATE qx_flash_room SET state='closed'");assert(!call("b","detail",item)["item"].isMember("ticket"));
+ J reply=item;reply["nonce"]="h-answer";reply["body"]="能帮到你";auto cid=call("b","comment",reply)["id"];
+ J best=item;best["comment"]=cid;best["kind"]="best";call("b","thread",best,403);call("a","thread",best);
+ best["kind"]="read";call("b","thread",best);
+ auto thread=call("b","detail",item);assert(thread["marker"]=="1"&&thread["rows"][0]["floor"]==1&&thread["item"]["best"]==cid);
+ best["kind"]="fine";best["on"]=true;call("b","thread",best,403);call("a","thread",best);
+ req["channel"]="fine";assert(call("b","feed",req)["rows"].size()==1);
+ auto dir=call("c","directory");for(auto &topic:dir["topics"])assert(topic["tag"]!="测试话题");
+ manage["kind"]="mute";manage["hours"]=24;call("a","hub",manage);
+ reply["nonce"]="muted";call("b","comment",reply,403);
+ manage["kind"]="kick";call("a","hub",manage);call("b","detail",item,404);
+ call("b","media",piece,404);
+ J ops;ops["op"]="hubOps";ops["kind"]="freeze";ops["id"]=hid;ops["reason"]="test";
+ call("admin","hubOps",ops);call("a","detail",item,404);
+ ops["kind"]="approve";call("admin","hubOps",ops);
+ J appeal=jo;appeal["kind"]="appeal";appeal["val"]="申诉";call("b","hub",appeal);
+ J listing;listing["kind"]="appeal";assert(call("admin","list",listing)["rows"].size()==1);
+ J listHub;listHub["kind"]="hubMembers";listHub["id"]=hid;assert(call("admin","list",listHub)["rows"].size()==1);
+ J solve;solve["kind"]="resolve";solve["id"]=call("admin","list",listing)["rows"][0]["id"];solve["reason"]="已核实";
+ call("admin","hubOps",solve);assert(call("b","inbox")["rows"][0]["message"]=="申诉处理结果 · 已核实");call("admin","hubOps",solve,409);
+ J serial;serial["body"]="第一章";serial["format"]="连载";serial["category"]="游戏";serial["nonce"]="chapter1";serial["tags"].append("星际");
+ J sub;sub["id"]=call("a","publish",serial)["id"];sub["kind"]="subscribe";sub["on"]=true;call("b","thread",sub);
+ J chapter=sub;chapter["body"]="第二章";chapter["nonce"]="chapter2";call("a","comment",chapter);
+ auto news=call("b","inbox");assert(news["rows"][0]["type"]=="连载更新");
+ listing["kind"]="topics";assert(call("admin","list",listing)["rows"].size()>0);
+ manage["kind"]="invite";call("a","hub",manage);jo["kind"]="join";call("b","hub",jo);
+ ops["kind"]="mod";ops["on"]=true;ops["target"]="b";call("admin","hubOps",ops);
+
+ jo["kind"]="members";assert(call("b","hub",jo)["hub"]["role"]=="mod");
+ manage["kind"]="transfer";call("a","hub",manage);manage["kind"]="mod";call("a","hub",manage,403);
  std::cout<<"square OK\n";sqlite3_close(db);
 }
 CPP
