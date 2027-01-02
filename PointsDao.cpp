@@ -192,7 +192,9 @@ void history(Db& db, const Command& c, Result& out) {
     if (!c.before.empty()) { where+=" AND e.id<CAST(? AS UNSIGNED)"; args.push_back(c.before); }
     if (c.filter=="in") where+=" AND e.delta>0";
     if (c.filter=="out") where+=" AND e.delta<0";
-    read(db,"SELECT e.id,IF(e.request_key LIKE 'shop:%' OR e.request_key LIKE 'bh:%' OR e.request_key LIKE 'drive:%','shop',e.kind),e.delta,e.balance_after,e.gift_id,e.note,e.created_ms,g.state,g.mode,"
+    read(db,"SELECT e.id,IF(e.request_key LIKE 'shop:%' OR e.request_key LIKE 'bh:%' OR e.request_key LIKE 'drive:%','shop',"
+            "IF(e.request_key LIKE 'sqo:%' OR e.request_key LIKE 'sqi:%','tip',e.kind)),"
+            "e.delta,e.balance_after,e.gift_id,e.note,e.created_ms,g.state,g.mode,"
             "COALESCE(NULLIF(u.nickName,''),l.userAccount,''),gc.groupName FROM point_entry e "
             "LEFT JOIN point_gift g ON g.id=e.gift_id "
             "LEFT JOIN groupChat gc ON gc.groupId=g.group_id "

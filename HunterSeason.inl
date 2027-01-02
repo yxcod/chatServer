@@ -212,6 +212,8 @@ void settle(Db& db,Value& s,HunterResult& h,const HunterCommand& cmd,const Value
     check(write(db,"INSERT INTO bh_run(ticket,owner_id,stage,tier,mode,score,kills,seconds_played,progress,day_key,created_ms) "
         "VALUES(?,?,?,?,?,?,?,?,?,?,?)",{r.ticket,r.owner,to_string(r.stage),to_string(r.tier),to_string(r.mode),to_string(r.score),
         to_string(r.kills),to_string(r.seconds),to_string(r.progress),to_string(r.day),to_string(r.created)})==1,409);
+    s["shareHero"]=p.hero;
+    s["shareAt"]=Json::Int64(now);
     s["last"]=cmd.ticket;
     s["receipt"]=Value(Json::arrayValue);
     for(int n:{h.earnedGold,h.earnedChips,h.earnedXp,h.score})s["receipt"].append(n);

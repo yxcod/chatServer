@@ -10,6 +10,7 @@ const tabs: Record<string, string> = {
   report: '举报',
   author: '作者',
   config: '运营设置',
+  tip: '打赏记录',
   audit: '操作记录',
 }
 const labels: Record<string, string> = {
@@ -185,6 +186,8 @@ function view(row: Data, file: Data) {
               remove: '下架',
               recommend: '调整推荐',
               resolve: '处理完毕',
+              official: '调整官方认证',
+              profile: '重置主页',
               verified: '调整认证',
               ban: '调整禁言',
             } as Data
@@ -230,6 +233,40 @@ function view(row: Data, file: Data) {
           />
         </label>
       </div>
+      <template v-if="config.tipPrices">
+        <h3>星贝打赏</h3>
+        <label
+          ><input
+            type="checkbox"
+            v-model="config.tips"
+          />允许打赏，作者全额收取星贝</label
+        >
+        <div class="grid">
+          <label
+            >每人 24 小时限额<input
+              v-model.number="config.tipCap"
+              type="number"
+              min="1"
+              max="100000"
+          /></label>
+          <label
+            v-for="(name, i) in [
+              '鲜花',
+              '咖啡',
+              '钻石',
+              '火箭',
+              '星球',
+              '皇冠',
+            ]"
+            :key="name"
+            >{{ name }} · 星贝<input
+              v-model.number="config.tipPrices[i]"
+              type="number"
+              min="1"
+              max="9999"
+          /></label>
+        </div>
+      </template>
       <h3>发布限制与推荐权重</h3>
       <div class="grid">
         <label v-for="(v, k) in weights" :key="k"
@@ -261,7 +298,15 @@ function view(row: Data, file: Data) {
         /><button :disabled="!label.trim()" @click="author('verified', label)">
           认证</button
         ><button @click="author('verified', '')">撤销认证</button
-        ><button @click="author('ban', '1')">广场禁言</button
+        ><button
+          :disabled="!label.trim()"
+          @click="author('official', label.trim())"
+        >
+          授予官方认证
+        </button>
+        <button @click="author('official', '')">撤销官方认证</button>
+        <button @click="author('profile', '')">重置主页</button>
+        <button @click="author('ban', '1')">广场禁言</button
         ><button @click="author('ban', '')">解除禁言</button>
       </article>
       <article v-for="row in rows" :key="row.id || row.owner + row.kind">
@@ -282,6 +327,17 @@ function view(row: Data, file: Data) {
         <p>
           {{ row.category }} {{ row.body }} {{ row.reason }} {{ row.op }}
           {{ row.kind }} {{ row.target }} {{ row.val }}
+        </p>
+        <p v-if="row.run">
+          消灭 BUG · 第{{ row.run.stage }}关 · {{ row.run.score }} 分 · 击杀
+          {{ row.run.kills }} · {{ row.run.seconds }} 秒
+        </p>
+        <p v-if="row.kindName === 'tip'">
+          送出{{ row.gift }} · {{ row.price }} 星贝
+        </p>
+        <p v-if="row.tipPrices">
+          打赏{{ row.tips ? '开启' : '关闭' }} · 限额 {{ row.tipCap }} ·
+          礼物价格 {{ row.tipPrices.join(' / ') }}
         </p>
         <p v-if="row.tags?.length">
           {{ row.tags.map((v: string) => '#' + v).join(' ') }}
@@ -323,10 +379,7 @@ function view(row: Data, file: Data) {
         >
           标记已处理
         </button>
-        <button
-          v-if="tab !== 'audit'"
-          @click="manageAuthor(row)"
-        >
+        <button v-if="tab !== 'audit'" @click="manageAuthor(row)">
           管理作者
         </button>
       </article>
@@ -392,7 +445,7 @@ function view(row: Data, file: Data) {
   align-items: center;
 }
 .sq header {
-  height:auto;
+  height: auto;
   padding: 0 0 12px;
   justify-content: space-between;
 }
@@ -448,12 +501,30 @@ function view(row: Data, file: Data) {
 .sq article button {
   margin: 4px;
 }
-.sq .grid label {margin:0;min-width:0}
-.sq .grid {row-gap:20px}
-.sq input[type=checkbox] {vertical-align:middle; margin:0 6px 0 0; width:16px;height:16px;accent-color:#087c70}
-@media(max-width:540px){
-  .sq{padding:12px}
-  .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .metrics button{padding:8px;flex-wrap:wrap}
+.sq .grid label {
+  margin: 0;
+  min-width: 0;
+}
+.sq .grid {
+  row-gap: 20px;
+}
+.sq input[type='checkbox'] {
+  vertical-align: middle;
+  margin: 0 6px 0 0;
+  width: 16px;
+  height: 16px;
+  accent-color: #087c70;
+}
+@media (max-width: 540px) {
+  .sq {
+    padding: 12px;
+  }
+  .metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .metrics button {
+    padding: 8px;
+    flex-wrap: wrap;
+  }
 }
 </style>

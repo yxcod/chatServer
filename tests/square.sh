@@ -5,7 +5,7 @@ set -eu
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-cp SquareService.h SquareModel.h "$tmp"
+cp SquareService.h SquareModel.h PointPosting.inl "$tmp"
 sed '/^#include <jdbc/d' SquareService.cpp > "$tmp/square.cpp"
 cat > "$tmp/JPushService.h" <<'CPP'
 struct JPushService { static void pushToUsers(const std::vector<std::string>&,std::string,std::string,const J&){} };
@@ -40,6 +40,7 @@ struct PreparedStatement {
     sqlite3_stmt* stmt=nullptr;
     PreparedStatement(string q){
         auto fix=[&](string a,string b){auto p=q.find(a);if(p!=string::npos)q.replace(p,a.size(),b);};
+        fix("ON DUPLICATE KEY UPDATE balance=balance","ON CONFLICT(owner_id) DO NOTHING");
         fix("CONVERT(r.sessionId USING utf8mb4) COLLATE utf8mb4_unicode_ci","r.sessionId");
         fix("LEFT(msgContent,128)","substr(msgContent,1,128)");
         fix("FLOOR((sendTime+28800000)/86400000)","((sendTime+28800000)/86400000)");
@@ -78,6 +79,17 @@ int main(){
  CREATE TABLE qx_sq_item(id INTEGER PRIMARY KEY,kind TEXT,owner TEXT,parent INT,stamp INT,state INT,doc TEXT);
  CREATE TABLE qx_sq_edge(owner TEXT,kind TEXT,target TEXT,val TEXT,stamp INT,PRIMARY KEY(owner,kind,target));
  CREATE TABLE qx_sq_chunk(asset TEXT,part INT,owner TEXT,post INT,stamp INT,payload TEXT,PRIMARY KEY(asset,part));
+ CREATE TABLE star_outfit(owner_id INT,palette INT,frame INT,bubble INT);
+ INSERT INTO star_outfit VALUES(1,3,2,1);
+ CREATE TABLE login(id INT PRIMARY KEY,userAccount TEXT,isBan INT);
+ INSERT INTO login VALUES(1,'a',0),(2,'b',0),(3,'c',0);
+ CREATE TABLE point_wallet(owner_id INTEGER PRIMARY KEY,balance INTEGER DEFAULT 0 CHECK(balance>=0));
+ INSERT INTO point_wallet VALUES(2,100);
+ CREATE TABLE point_entry(owner_id INT,kind TEXT,delta INT,balance_after INT,gift_id TEXT,request_key TEXT,note TEXT,created_ms INT,UNIQUE(owner_id,request_key));
+ CREATE TABLE bh_season(owner_id INT,banned INT,payload TEXT);
+ INSERT INTO bh_season VALUES(1,0,'{"shareHero":7,"shareAt":125}');
+ CREATE TABLE bh_run(owner_id INT,stage INT,score INT,kills INT,seconds_played INT,progress INT,mode INT,created_ms INT);
+ INSERT INTO bh_run VALUES(1,5,4096,200,123,100,0,125);
  CREATE TABLE userinfo(userName TEXT,nickName TEXT,avatar TEXT);
  INSERT INTO userinfo VALUES('a','Alice',''),('b','Bob',''),('c','Carol','');
  CREATE TABLE userBlock(blockerUserName TEXT,blockedUserName TEXT);
@@ -85,18 +97,50 @@ int main(){
  auto call=[](string actor,string op,J b=J(),int expected=100){
  b["op"]=op; try{auto out=square::Service::handle(b,actor,actor=="admin");assert(expected==100);return out;}
  catch(int e){if(e!=expected)std::cerr<<op<<" unexpected "<<e<<" expected "<<expected<<"\n";assert(e==expected);return J();}};
+ auto execBalance=[](int id){sqlite3_stmt* s=nullptr;sqlite3_prepare_v2(db,"SELECT balance FROM point_wallet WHERE owner_id=?",-1,&s,nullptr);sqlite3_bind_int(s,1,id);assert(sqlite3_step(s)==SQLITE_ROW);int amount=sqlite3_column_int(s,0);sqlite3_finalize(s);return amount;};
  J follow;follow["kind"]="follow";follow["target"]="a";follow["val"]="special";call("b","edge",follow);
  J p;p["category"]="游戏";p["body"]="今天通关";p["nonce"]="one";p["tags"].append("游戏");p["options"].append("选项一");p["options"].append("选项二");
  auto id=call("a","publish",p)["id"];assert(id.asInt()>0);assert(call("a","publish",p)["id"]==id);
  assert(call("b","badge")["unread"]==1);assert(call("c","feed")["rows"].size()==1);
+ J t;t["id"]=id;t["target"]="a";t["nonce"]="abcd1234abcd1234abcd1234";t["gift"]=2;t["price"]=18;
+ call("a","tip",t,403);call("b","tip",t);assert(call("b","tip",t)["repeated"]==true);
+ assert(call("b","tipInfo",t)["balance"]==82);
+ assert(execBalance(1)==18);
+ t["price"]=1;call("b","tip",t,409);
+ t["nonce"]="1234abcd1234abcd1234abcd";call("b","tip",t,409);
+ t["price"]=520;t["gift"]=5;nowMs+=4000;call("b","tip",t,422);
+ assert(execBalance(2)==82 && execBalance(1)==18);
+ J rules;rules["reason"]="test";rules["kind"]="tip";
+ auto audit=call("admin","list",rules);assert(audit["rows"].size()==1&&audit["rows"][0]["price"]==18);
+ rules["config"]=audit["config"];rules["config"]["tips"]=false;call("admin","config",rules);
+ t["gift"]=0;t["price"]=1;call("b","tip",t,409);
+ rules["config"]["tips"]=true;rules["config"]["tipCap"]=18;call("admin","config",rules);call("b","tip",t,429);
+ rules["config"]["tipCap"]=2000;call("admin","config",rules);
+ exec("CREATE TRIGGER reject_credit BEFORE INSERT ON point_entry WHEN NEW.kind='grant' BEGIN SELECT RAISE(ABORT,'test failure'); END;");
+ bool failed=false;try{call("b","tip",t);}catch(const std::runtime_error&){failed=true;}
+ assert(failed&&execBalance(2)==82&&execBalance(1)==18);exec("DROP TRIGGER reject_credit");
+ assert(call("admin","list",rules)["rows"].size()==1);
+ J author;author["target"]="a";author["kind"]="official";author["val"]="社区运营";author["reason"]="test";
+ call("b","author",author,400);call("admin","author",author);
+ J profile;profile["cover"]=3;profile["bio"]="生活记录";profile["official"]="fake";call("a","profile",profile);
+ auto user=call("b","people",author)["author"]; assert(user["bio"]=="生活记录" && user["official"]=="社区运营" && user["level"]==1);
+ assert(user["palette"]==3&&user["frame"]==2);
+ profile["fx"]=false;call("a","profile",profile);assert(!call("b","people",author)["author"].isMember("frame"));
+ assert(call("a","lastRun")["run"]["hero"]==7);call("c","lastRun",J(),404);
+ J game;game["nonce"]="run";game["category"]="游戏";game["runAt"]=124;call("a","publish",game,409);
+ game["runAt"]=125;game["run"]["score"]=9999;J gameRef;gameRef["id"]=call("a","publish",game)["id"];
+ assert(call("b","detail",gameRef)["item"]["run"]["score"]==4096);
  J ref;ref["id"]=id;J v=ref;v["kind"]="vote";v["choices"].append(0);
  call("b","act",v);call("b","act",v);assert(call("c","detail",ref)["item"]["votes"]["0"]==1);
  v["kind"]="like";v["val"]="赞";call("b","act",v);call("b","act",v);
  assert(call("c","detail",ref)["item"]["likes"]==1);
+ auto rank=call("a","people")["author"];assert(rank["xp"].asInt()==11 && rank["level"]==2);
+ assert(!call("b","people",author)["author"].isMember("xp"));
  J c=ref;c["body"]="好棒";c["nonce"]="reply";call("b","comment",c);assert(call("a","detail",ref)["rows"].size()==1);
  J r;r["source"]=id;r["category"]="游戏";r["nonce"]="r";auto rid=call("b","publish",r)["id"];J rt;rt["id"]=rid;
  assert(call("c","detail",rt)["item"]["original"]["body"]=="今天通关");
  p["id"]=id;p["private"]=true;p["nonce"]="edit";call("c","publish",p,403);call("a","publish",p);
+ assert(call("a","people")["author"]["xp"].asInt()==3);
  call("c","detail",ref,404);assert(!call("c","detail",rt)["item"].isMember("original"));call("b","detail",ref);
  call("b","delete",ref,403);call("a","delete",ref);call("b","detail",ref,404);
  J cfg;cfg["kind"]="post";cfg["reason"]="test";auto config=call("admin","list",cfg)["config"];config["words"].append("禁止");config["review"]=true;cfg["config"]=config;
