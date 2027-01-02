@@ -146,6 +146,16 @@ V defaults()
     return parse(
         R"({"categories":["日常","游戏","摄影","美食","旅行","科技","宠物","音乐","运动","学习","影视","绘画","搞笑","情感","汽车"],"words":[],"featured":[],"hidden":[],"review":false,"daily":30,"images":9,"interest":15,"like":4,"save":10,"view":2,"reply":6,"forward":8,"fresh":24,"follow":12})");
 }
+namespace ledger
+{
+using Db = Dao;
+using Number = N;
+int write(Db &db, const string &q, const Args &a)
+{
+    return db.exec(q, a);
+}
+#include "PointPosting.inl"
+} // namespace ledger
 struct Session
 {
     Dao dao;
@@ -211,7 +221,49 @@ struct Session
                      a["avatar"] = col(r, 2);
                  });
         a["follow"] = edge("follow", who);
-        a["verified"] = dao.edge(who, "verified", "1");
+        a["verified"] = "";
+        a["official"] = "";
+        dao.read("SELECT kind,val FROM qx_sq_edge WHERE owner=? AND target='1' AND kind IN "
+                 "('verified','profile','official')",
+                 {who}, [&](Row &r) {
+                     const auto kind = col(r, 1), value = col(r, 2);
+                     if (kind == "profile")
+                     {
+                         auto style = parse(value);
+                         a["bio"] = style["bio"];
+                         a["cover"] = style["cover"];
+                         a["fx"] = style["fx"];
+                     }
+                     else
+                         a[kind] = value;
+                 });
+        if (a["fx"] != false)
+        {
+            dao.read("SELECT w.palette,w.frame,w.bubble FROM star_outfit w JOIN login l ON l.id=w.owner_id WHERE "
+                     "l.userAccount=? AND l.isBan=0",
+                     {who}, [&](Row &r) {
+                         a["palette"] = int(r.getInt64(1));
+                         a["frame"] = int(r.getInt64(2));
+                         a["bubble"] = int(r.getInt64(3));
+                     });
+        }
+        // Only approved public originals and distinct other supporters contribute.
+        N posts = 0, fans = 0;
+        dao.read("SELECT COUNT(DISTINCT p.id),COUNT(DISTINCT e.owner) FROM qx_sq_item p "
+                 "LEFT JOIN qx_sq_edge e ON e.target=CAST(p.id AS CHAR) AND e.kind='like' AND e.owner<>p.owner "
+                 "WHERE p.kind='post' AND p.owner=? AND p.state=0 AND p.parent=0 AND INSTR(p.doc,?)=0",
+                 {who, "\"private\":true"}, [&](Row &r) {
+                     posts = r.getInt64(1);
+                     fans = r.getInt64(2);
+                 });
+        auto xp = (std::min)(posts, N(50)) * 3 + fans * 5;
+        int level = 1;
+        for (int step : {10, 40, 120, 300, 800})
+            if (xp >= step)
+                ++level;
+        a["level"] = level;
+        if (who == me)
+            a["xp"] = Json::Int64(xp);
         return profiles[who] = a;
     }
     void safe(const string &v)
@@ -362,7 +414,8 @@ struct Session
         {
             auto key = text(m, "key", 64), type = text(m, "type", 10);
             auto parts = num(m, "parts");
-            check(!key.empty() && ids.insert(key).second && parts > 0 && parts <= (type == "video" ? videoParts : imageParts) &&
+            check(!key.empty() && ids.insert(key).second && parts > 0 &&
+                  parts <= (type == "video" ? videoParts : imageParts) &&
                   (type == "image" || (type == "video" && list.size() == 1)));
             check(
                 dao.count(
@@ -373,14 +426,121 @@ struct Session
                      {to_string(id), key, me});
         }
     }
+    V lastRun()
+    {
+        auto payload = dao.one("SELECT s.payload FROM bh_season s JOIN login l ON l.id=s.owner_id WHERE "
+                               "l.userAccount=? AND l.isBan=0 AND s.banned=0",
+                               {me});
+        check(!payload.empty(), 404);
+        auto season = parse(payload);
+        V run;
+        dao.read("SELECT r.stage,r.score,r.kills,r.seconds_played,r.progress,r.mode,r.created_ms FROM bh_run r "
+                 "JOIN login l ON r.owner_id=l.id WHERE l.userAccount=? ORDER BY r.created_ms DESC LIMIT 1",
+                 {me}, [&](Row &r) {
+                     int i = 1;
+                     for (auto field : {"stage", "score", "kills", "seconds", "progress", "mode", "at"})
+                         run[field] = Json::Int64(r.getInt64(i++));
+                 });
+        check(!run.isNull(), 404);
+        if (run["at"] == season["shareAt"])
+            run["hero"] = season["shareHero"];
+        return run;
+    }
+
+    V gifts()
+    {
+        V result = arr();
+        int i = 0;
+        for (auto name : {"鲜花", "咖啡", "钻石", "火箭", "星球", "皇冠"})
+        {
+            V gift;
+            gift["name"] = name;
+            gift["price"] = config["tipPrices"][i++];
+            result.append(gift);
+        }
+        return result;
+    }
+
+    V reward(const V &b, N id, const string &target, const map<string, string> &accounts, V out)
+    {
+        const string from = accounts.at(me), to = accounts.at(target);
+        const auto nonce = text(b, "nonce", 48);
+        check(nonce.size() >= 20 &&
+              nonce.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") ==
+                  string::npos);
+        const string request = "sqo:" + nonce;
+        const auto index = num(b, "gift", 99), price = num(b, "price");
+        check(index < 6 && price > 0 && price <= 9999);
+        const auto prior =
+            dao.one("SELECT note FROM point_entry WHERE owner_id=? AND request_key=? FOR UPDATE", {from, request});
+        const auto gift = gifts()[int(index)];
+        const auto note =
+            "星广场 · " + text(gift, "name") + " · 帖子 #" + to_string(id) + " · " + to_string(price) + " 星贝";
+        if (!prior.empty())
+        {
+            check(prior == note, 409);
+            out["repeated"] = true;
+            return out;
+        }
+        check(config["tips"] == true && price == gift["price"].asInt(), 409);
+        allowed();
+        auto d = post(id, true);
+        check(d["author"]["user"] == target && dao.edge(target, "ban", "1").empty(), 403);
+        check(dao.count("SELECT COALESCE(SUM(-delta),0) FROM point_entry WHERE owner_id=? AND request_key LIKE "
+                        "'sqo:%' AND created_ms>?",
+                        {from, to_string(now - 86400000)}) +
+                      price <=
+                  num(config, "tipCap"),
+              429);
+        rate("tip", 60000, 10);
+        check(dao.count("SELECT COUNT(*) FROM qx_sq_item WHERE owner=? AND kind='tip' AND parent=? AND stamp>?",
+                        {me, to_string(id), to_string(now - 3000)}) == 0,
+              429);
+        V log;
+        log["target"] = target;
+        log["gift"] = gift["name"];
+        log["price"] = Json::Int64(price);
+        auto receipt = dao.add({0, "tip", me, id, now, 0, encode(log)});
+        ledger::post(dao, from, "deduct", -int(price), "", request, note, now);
+        ledger::post(dao, to, "grant", int(price), "", "sqi:" + to_string(receipt), note, now);
+        if (dao.edge(target, "mute", "打赏").empty())
+        {
+            V n;
+            n["type"] = "打赏";
+            n["from"] = me;
+            n["message"] =
+                text(person(me), "name", 512) + " 送出" + text(gift, "name") + " · " + to_string(price) + " 星贝";
+            dao.add({0, "notice", target, id, now, 0, encode(n)});
+            if (!dao.edge(target, "push", "打赏").empty())
+                deliveries["打赏"].push_back(target);
+        }
+        out["balance"] = Json::Int64(dao.count("SELECT balance FROM point_wallet WHERE owner_id=?", {from}));
+        return out;
+    }
     V run(const V &b)
     {
         check(!me.empty() && b.isObject(), 403);
         const auto op = text(b, "op", 32), target = text(b, "target"), kind = text(b, "kind", 24);
         const N id = num(b, "id");
         const auto key = to_string(id);
+        // Acquire both login locks before opening the transaction's consistent read view.
+        map<string, string> accounts;
+        if (!admin && op == "tip")
+        {
+            check(!target.empty() && target != me && id > 0, 403);
+            dao.read(
+                "SELECT userAccount,id FROM login WHERE userAccount IN (?,?) AND isBan=0 ORDER BY id FOR UPDATE",
+                {me, target}, [&](Row &r) { accounts[col(r, 1)] = col(r, 2); });
+            check(accounts.count(me) && accounts.count(target) && accounts[me] != accounts[target], 403);
+        }
         auto conf = dao.edge("", "config", "1");
         config = conf.empty() ? defaults() : parse(conf);
+        if (!config.isMember("tipPrices"))
+        {
+            config["tips"] = true;
+            config["tipCap"] = 2000;
+            config["tipPrices"] = parse("[1,6,18,66,188,520]");
+        }
         V out;
         out["code"] = 100;
         out["rows"] = arr();
@@ -390,6 +550,38 @@ struct Session
         check(uid == me, 403);
         const auto pref = edge("prefs", "1");
         prefs = pref.empty() ? V(Json::objectValue) : parse(pref);
+        if (op == "tip")
+            return reward(b, id, target, accounts, out);
+        if (op == "tipInfo")
+        {
+            auto d = post(id);
+            check(d["author"]["user"] != me, 403);
+            out["enabled"] = config["tips"];
+            out["gifts"] = gifts();
+            out["cap"] = config["tipCap"];
+            out["balance"] = Json::Int64(dao.count(
+                "SELECT w.balance FROM point_wallet w JOIN login l ON l.id=w.owner_id WHERE l.userAccount=?",
+                {me}));
+            return out;
+        }
+        if (op == "lastRun")
+        {
+            out["run"] = lastRun();
+            return out;
+        }
+        if (op == "profile")
+        {
+            allowed();
+            V profile;
+            profile["bio"] = text(b, "bio", 360);
+            safe(profile["bio"].asString());
+            auto cover = num(b, "cover");
+            check(cover < 4);
+            profile["cover"] = int(cover);
+            profile["fx"] = b["fx"] != false;
+            put("profile", "1", encode(profile));
+            return out;
+        }
         if (op == "upload")
         {
             allowed();
@@ -401,8 +593,7 @@ struct Session
             const auto limit = type == "video" ? videoParts : imageParts;
             const auto parts = num(b, "parts", limit);
             check(parts <= limit && part < parts);
-            check(target.size() >= 20 && target.size() <= 64 && !payload.empty() &&
-                  payload.size() % 4 == 0 &&
+            check(target.size() >= 20 && target.size() <= 64 && !payload.empty() && payload.size() % 4 == 0 &&
                   payload.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=") ==
                       string::npos);
 
@@ -416,7 +607,10 @@ struct Session
                 // Fail before sending a large attachment when the daily quota is already insufficient.
                 const N needed = part == 0 && b.isMember("parts") ? parts : 1;
                 check(dao.count("SELECT COUNT(*) FROM qx_sq_chunk WHERE owner=? AND stamp>?",
-                                {me, to_string(now - 86400000)}) + needed <= dailyParts, 429);
+                                {me, to_string(now - 86400000)}) +
+                              needed <=
+                          dailyParts,
+                      429);
                 dao.exec("INSERT INTO qx_sq_chunk(asset,part,owner,post,stamp,payload) VALUES(?,?,?,0,?,?)",
                          {target, i, me, to_string(now), payload});
             }
@@ -788,6 +982,12 @@ struct Session
             }
             if (!id)
             {
+                if (num(b, "runAt"))
+                {
+                    check(!ref && d["media"].empty());
+                    d["run"] = lastRun();
+                    check(num(d["run"], "at") == num(b, "runAt"), 409);
+                }
                 rate("post", 86400000, config["daily"].asInt());
                 auto opts = strings(b["options"], 10, 120);
                 if (opts.size())
@@ -806,13 +1006,14 @@ struct Session
                 auto m = dao.item(id, true);
                 check(m.owner == me && m.kind == "post" && m.state < 2 && m.parent == ref, 403);
                 auto prior = parse(m.doc);
-                for (auto k : {"options", "multi", "until", "pinned", "featured"})
+                for (auto k : {"options", "multi", "until", "pinned", "featured", "run"})
                     if (prior.isMember(k))
                         d[k] = prior[k];
                 d["edited"] = true;
             }
         }
-        check(body.find_first_not_of(" \r\n\t") != string::npos || !d["media"].empty() || (!comment && ref));
+        check(body.find_first_not_of(" \r\n\t") != string::npos || !d["media"].empty() ||
+              (!comment && (ref || d.isMember("run"))));
         auto doc = encode(d);
         if (!id || comment)
             check(dao.one("SELECT id FROM qx_sq_item WHERE owner=? AND kind=? AND stamp>? AND doc=? LIMIT 1",
@@ -1071,6 +1272,12 @@ struct Session
                 next[k] = strings(c[k], k == string("words") ? 100 : 40, 60);
             check(!next["categories"].empty());
             next["review"] = c["review"] == true;
+            for (auto field : {"tipPrices", "tipCap", "tips"})
+                next[field] = c.isMember(field) ? c[field] : config[field];
+            check(next["tips"].isBool() && next["tipPrices"].isArray() && next["tipPrices"].size() == 6);
+            for (auto &v : next["tipPrices"])
+                check(v.isInt() && v.asInt() > 0 && v.asInt() <= 9999);
+            check(num(next, "tipCap") > 0 && num(next, "tipCap") <= 100000);
             for (auto k :
                  {"daily", "images", "interest", "like", "save", "view", "reply", "forward", "fresh", "follow"})
             {
@@ -1085,7 +1292,9 @@ struct Session
         {
             check(!target.empty() &&
                   dao.one("SELECT userName FROM userinfo WHERE userName=?", {target}) == target);
-            check(kind == "verified" || kind == "ban");
+            check(kind == "verified" || kind == "official" || kind == "ban" || kind == "profile");
+            if (kind == "profile")
+                check(text(b, "val").empty());
             dao.put({target, kind, "1", text(b, "val", 80), now});
         }
         else if (op == "moderate")
@@ -1138,6 +1347,12 @@ struct Session
             log["kind"] = kind;
             log["target"] = target;
             log["reason"] = text(b, "reason", 300);
+            if (op == "config")
+            {
+                log["tips"] = config["tips"];
+                log["tipCap"] = config["tipCap"];
+                log["tipPrices"] = config["tipPrices"];
+            }
             if (op == "author")
                 log["val"] = text(b, "val", 80);
             dao.add({0, "audit", me, id, now, 0, encode(log)});
@@ -1152,18 +1367,19 @@ struct Session
         auto q = text(b, "q", 90);
         if (kind == "author")
         {
-            dao.read("SELECT owner,kind,val FROM qx_sq_edge WHERE kind IN ('ban','verified') AND INSTR(owner,?)>0 "
+            dao.read("SELECT owner,kind,val FROM qx_sq_edge WHERE kind IN ('ban','verified','official','profile') "
+                     "AND INSTR(owner,?)>0 "
                      "ORDER BY stamp DESC LIMIT 100",
                      {q}, [&](Row &r) {
                          V a;
                          a["owner"] = col(r, 1);
                          a["kind"] = col(r, 2);
-                         a["val"] = col(r, 3);
+                         a["val"] = col(r, 2) == "profile" ? text(parse(col(r, 3)), "bio", 360) : col(r, 3);
                          out["rows"].append(a);
                      });
             return out;
         }
-        check(set<string>{"post", "comment", "report", "audit", "pending"}.count(kind));
+        check(set<string>{"post", "comment", "report", "audit", "pending", "tip"}.count(kind));
         auto clause = kind == "pending" ? "state=1 AND kind IN ('post','comment')" : string("kind='") + kind + "'";
         for (auto &m : dao.items(
                  clause + " AND id<? AND (INSTR(doc,?)>0 OR INSTR(owner,?)>0 OR id=?) ORDER BY id DESC LIMIT 30",
