@@ -5,6 +5,8 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <map>
+#include <tuple>
 #include <unordered_set>
 #include "Logger.h"
 #include "PushDeviceRegistrationDao.h"
@@ -83,6 +85,65 @@ void setChatIntent(Json::Value& android, const Json::Value& extras,
     android["intent"]["url"] = url;
 }
 
+// A batch must share the same platform, APNs environment and preferences.
+std::vector<Json::Value> notificationBatches(
+    const std::vector<PushDeviceRegistrationModel>& devices,
+    const std::vector<std::string>& users, const std::string& title,
+    const std::string& body, const Json::Value& extras,
+    bool allowSound, bool allowVibration)
+{
+    using Preferences = std::tuple<std::string, bool, bool>;
+    std::map<Preferences, std::vector<std::string>> batches;
+    std::unordered_set<std::string> seen;
+    for (const auto& device : devices)
+    {
+        const auto& os = device.getPlatform();
+        if (os != "android" && os != "ios" && os != "ios_dev") continue;
+        const auto& id = device.getRegistrationId();
+        if (!device.isBannerEnabled() || id.empty() || !seen.insert(id).second) continue;
+        batches[{os, allowSound && device.isSoundEnabled(),
+                 os == "android" && allowVibration && device.isVibrationEnabled()}].push_back(id);
+    }
+    std::vector<Json::Value> result;
+    for (const auto& batch : batches)
+    {
+        const auto& [os, sound, vibrate] = batch.first;
+        const bool apple = os != "android";
+        Json::Value payload;
+        payload["platform"].append(apple ? "ios" : "android");
+        auto& message = payload["notification"][apple ? "ios" : "android"];
+        if (extras.isObject()) message["extras"] = extras;
+        if (apple)
+        {
+            message["alert"]["title"] = title;
+            message["alert"]["body"] = body;
+            message["sound"] = sound ? "default" : "";
+            payload["options"]["apns_production"] = os == "ios";
+        }
+        else
+        {
+            message["alert"] = body;
+            message["title"] = title;
+            message["builder_id"] = 1;
+            message["priority"] = 1;
+            message["alert_type"] = (sound ? 1 : 0) + (vibrate ? 2 : 0);
+            setChatIntent(message, extras, users);
+        }
+        auto& ids = payload["audience"]["registration_id"];
+        for (const auto& id : batch.second)
+        {
+            ids.append(id);
+            if (ids.size() == 1000)
+            {
+                result.push_back(payload);
+                ids.clear();
+            }
+        }
+        if (!ids.empty()) result.push_back(payload);
+    }
+    return result;
+}
+
 std::string compactJson(const Json::Value& value)
 {
     Json::StreamWriterBuilder writer;
@@ -114,56 +175,30 @@ void JPushService::pushToUsers(const std::vector<std::string>& userNames,
     }
     if (devices.empty()) return;
 
-    Json::Value registrationIds(Json::arrayValue);
-    bool soundEnabled = false;
-    bool vibrationEnabled = false;
-    std::unordered_set<std::string> uniqueIds;
-    for (const auto& device : devices)
+    for (const auto& payload : notificationBatches(
+             devices, userNames, title, body, extras, allowSound, allowVibration))
     {
-        if (!device.isBannerEnabled()) continue;
-        if (uniqueIds.insert(device.getRegistrationId()).second)
-            registrationIds.append(device.getRegistrationId());
-        soundEnabled = soundEnabled ||
-            (allowSound && device.isSoundEnabled());
-        vibrationEnabled = vibrationEnabled ||
-            (allowVibration && device.isVibrationEnabled());
+        auto request = drogon::HttpRequest::newHttpJsonRequest(payload);
+        request->setMethod(drogon::Post);
+        request->setPath("/v3/push");
+        request->addHeader(
+            "Authorization",
+            "Basic " + drogon::utils::base64Encode(
+                config.appKey + ":" + config.masterSecret));
+        auto client = drogon::HttpClient::newHttpClient("https://api.jpush.cn");
+        client->sendRequest(request,
+            [client](drogon::ReqResult result,
+                     const drogon::HttpResponsePtr& response) {
+                if (result != drogon::ReqResult::Ok || !response ||
+                    response->statusCode() < 200 || response->statusCode() >= 300)
+                {
+                    const int status = response
+                        ? static_cast<int>(response->statusCode()) : 0;
+                    Logger::GetInstance().error(
+                        "JPush request failed, httpStatus=" +
+                        std::to_string(status));
+                }
+            },
+            10.0);
     }
-    if (registrationIds.empty()) return;
-
-    Json::Value payload;
-    payload["platform"].append("android");
-    payload["audience"]["registration_id"] = registrationIds;
-    auto& android = payload["notification"]["android"];
-    android["alert"] = body;
-    android["title"] = title;
-    android["builder_id"] = 1;
-    android["priority"] = 1;
-    android["alert_type"] = (soundEnabled ? 1 : 0) +
-        (vibrationEnabled ? 2 : 0);
-    if (extras.isObject()) android["extras"] = extras;
-    setChatIntent(android, extras, userNames);
-    payload["options"]["apns_production"] = false;
-
-    auto request = drogon::HttpRequest::newHttpJsonRequest(payload);
-    request->setMethod(drogon::Post);
-    request->setPath("/v3/push");
-    request->addHeader(
-        "Authorization",
-        "Basic " + drogon::utils::base64Encode(
-            config.appKey + ":" + config.masterSecret));
-    auto client = drogon::HttpClient::newHttpClient("https://api.jpush.cn");
-    client->sendRequest(request,
-        [client](drogon::ReqResult result,
-                 const drogon::HttpResponsePtr& response) {
-            if (result != drogon::ReqResult::Ok || !response ||
-                response->statusCode() < 200 || response->statusCode() >= 300)
-            {
-                const int status = response
-                    ? static_cast<int>(response->statusCode()) : 0;
-                Logger::GetInstance().error(
-                    "JPush request failed, httpStatus=" +
-                    std::to_string(status));
-            }
-        },
-        10.0);
 }

@@ -4,6 +4,7 @@
 #include <jdbc/cppconn/prepared_statement.h>
 #include <jdbc/cppconn/resultset.h>
 #include "DatabaseConnectionPool.h"
+#include "Logger.h"
 
 namespace
 {
@@ -103,10 +104,15 @@ PushDeviceRegistrationDao::getBackgroundDevices(
         "SELECT id, userName, registrationId, platform, deviceId, enabled, "
         "appForeground, bannerEnabled, soundEnabled, vibrationEnabled, "
         "createdAt, updatedAt FROM pushDeviceRegistration "
-        "WHERE enabled=1 AND appForeground=0 AND userName IN (" +
+        // Legacy Android clients never renew their foreground state. Only
+        // expire it for clients that explicitly support the 90-second lease.
+        // iOS suppresses foreground banners in the native notification delegate.
+        "WHERE enabled=1 AND (appForeground=0 OR platform IN ('ios','ios_dev') "
+        "OR (deviceId LIKE 'lease:%' AND updatedAt < ?)) AND userName IN (" +
         placeholders + ")"));
+    statement->setUInt64(1, Logger::GetInstance().getcurrentTime() - 90000);
     for (std::size_t index = 0; index < userNames.size(); ++index)
-        statement->setString(static_cast<unsigned int>(index + 1), userNames[index]);
+        statement->setString(static_cast<unsigned int>(index + 2), userNames[index]);
     std::unique_ptr<sql::ResultSet> result(statement->executeQuery());
     while (result->next()) registrations.push_back(mapRegistration(*result));
     return registrations;
