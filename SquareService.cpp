@@ -19,6 +19,10 @@ namespace
 using namespace std;
 using V = Json::Value;
 using N = int64_t;
+constexpr N chunkBytes = 384 * 1024;
+constexpr N imageParts = 24 * 1024 * 1024 / chunkBytes;
+constexpr N videoParts = 150 * 1024 * 1024 / chunkBytes;
+constexpr N dailyParts = 512;
 using Args = vector<string>;
 using Row = sql::ResultSet;
 void check(bool ok, int code = 400)
@@ -358,7 +362,7 @@ struct Session
         {
             auto key = text(m, "key", 64), type = text(m, "type", 10);
             auto parts = num(m, "parts");
-            check(!key.empty() && ids.insert(key).second && parts > 0 && parts <= 64 &&
+            check(!key.empty() && ids.insert(key).second && parts > 0 && parts <= (type == "video" ? videoParts : imageParts) &&
                   (type == "image" || (type == "video" && list.size() == 1)));
             check(
                 dao.count(
@@ -389,23 +393,33 @@ struct Session
         if (op == "upload")
         {
             allowed();
-            auto payload = text(b, "data", 524288);
+            auto payload = text(b, "data", chunkBytes / 3 * 4);
             auto part = num(b, "part");
-            check(target.size() >= 20 && target.size() <= 64 && part < 64 && !payload.empty() &&
+            // Older clients omit type and parts, and send at most 64 chunks.
+            const auto type = text(b, "type", 10);
+            check(type.empty() || type == "image" || type == "video");
+            const auto limit = type == "video" ? videoParts : imageParts;
+            const auto parts = num(b, "parts", limit);
+            check(parts <= limit && part < parts);
+            check(target.size() >= 20 && target.size() <= 64 && !payload.empty() &&
                   payload.size() % 4 == 0 &&
                   payload.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=") ==
                       string::npos);
-            check(dao.count("SELECT COUNT(*) FROM qx_sq_chunk WHERE owner=? AND stamp>?",
-                            {me, to_string(now - 86400000)}) < 512,
-                  429);
+
             if (part == 0)
                 dao.exec("DELETE FROM qx_sq_chunk WHERE owner=? AND post=0 AND stamp<?",
                          {me, to_string(now - 86400000)});
             auto i = to_string(part);
             auto old = dao.one("SELECT owner FROM qx_sq_chunk WHERE asset=? AND part=? FOR UPDATE", {target, i});
             if (old.empty())
+            {
+                // Fail before sending a large attachment when the daily quota is already insufficient.
+                const N needed = part == 0 && b.isMember("parts") ? parts : 1;
+                check(dao.count("SELECT COUNT(*) FROM qx_sq_chunk WHERE owner=? AND stamp>?",
+                                {me, to_string(now - 86400000)}) + needed <= dailyParts, 429);
                 dao.exec("INSERT INTO qx_sq_chunk(asset,part,owner,post,stamp,payload) VALUES(?,?,?,0,?,?)",
                          {target, i, me, to_string(now), payload});
+            }
             else
                 check(old == me && dao.one("SELECT payload FROM qx_sq_chunk WHERE asset=? AND part=?",
                                            {target, i}) == payload,

@@ -122,6 +122,24 @@ int main(){
  history["before"]=pid;assert(call("a","feed",history)["rows"][0]["id"]==photo);
  J ban;ban["target"]="c";ban["val"]="1";ban["kind"]="ban";ban["reason"]="test";call("admin","author",ban);call("c","upload",f,403);
  J invalid;invalid["kind"]="like";invalid["val"]="arbitrary";invalid["id"]=photo;call("a","act",invalid,400);
+ // Exercise all 400 video parts. Use a full final chunk and small fixtures for the others.
+ J upload; upload["target"]="video_0123456789012345";upload["type"]="video";upload["data"]="YWJj";
+ upload["parts"]=401;call("b","upload",upload,400);
+ upload["parts"]=400;upload["type"]="image";call("b","upload",upload,400);
+ upload["type"]="video";upload["part"]=400;call("b","upload",upload,400);
+ for(int i=0;i<400;++i){
+   upload["part"]=i;
+   if(i==399)upload["data"]=std::string(524288,'A');
+   call("b","upload",upload);
+ }
+ J vid;vid["category"]="游戏";vid["nonce"]="video";
+ file["type"]="video";file["parts"]=401;file["key"]=upload["target"];
+ vid["media"].append(file);call("b","publish",vid,400);
+ vid["media"][0]["parts"]=400;vid["media"][0]["type"]="image";call("b","publish",vid,400);
+ vid["media"][0]["type"]="video";a["id"]=call("b","publish",vid)["id"];
+ call("admin","moderate",a);upload["id"]=a["id"];
+ assert(call("a","media",upload)["data"].asString().size()==524288);
+ upload["part"]=0;upload["target"]="video_12345678901234567";call("b","upload",upload,429);
  std::cout<<"square OK\n";sqlite3_close(db);
 }
 CPP
