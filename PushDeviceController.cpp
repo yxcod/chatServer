@@ -39,7 +39,8 @@ void PushDeviceController::registerDevice(
     item.setCreatedAt(now);
     item.setUpdatedAt(now);
     if (item.getUserName().empty() || item.getRegistrationId().empty() ||
-        item.getPlatform() != "android")
+        (item.getPlatform() != "android" && item.getPlatform() != "ios" &&
+         item.getPlatform() != "ios_dev"))
     {
         callback(result(400, "Invalid push registration"));
         return;
