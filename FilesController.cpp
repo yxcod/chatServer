@@ -19,6 +19,24 @@
 
 namespace {
 	constexpr std::size_t kMaxImageBytes = 5 * 1024 * 1024;
+	constexpr std::size_t kMaxMomentPhotoBytes = 50 * 1024 * 1024;
+
+	// Match the moment uploader's owner_moment_timestamp_index.ext convention.
+	bool isMomentPhoto(const std::string& owner, const std::string& name) {
+		const auto prefix = owner + "_moment_";
+		if (name.compare(0, prefix.size(), prefix) != 0) return false;
+		const auto split = name.find_first_not_of("0123456789", prefix.size());
+		if (split == std::string::npos || split == prefix.size() || name[split] != '_') return false;
+		const auto dot = name.find_first_not_of("0123456789", split + 1);
+		if (dot == std::string::npos || dot == split + 1) return false;
+		const auto ext = name.substr(dot);
+		return ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".webp";
+	}
+
+	bool imageSizeAllowed(std::size_t bytes, bool moment) {
+		return bytes > 0 && bytes <= (moment ? kMaxMomentPhotoBytes : kMaxImageBytes);
+	}
+
 	constexpr std::size_t kMaxVideoBytes = 300ULL * 1024 * 1024;
 	constexpr std::size_t kMaxAudioBytes = 10ULL * 1024 * 1024;
 	constexpr std::size_t kMaxChatFileBytes = 300ULL * 1024 * 1024;
@@ -449,8 +467,10 @@ namespace api {
 			}
 
 			const auto& uploadedFile = files[0];
-			if (uploadedFile.fileLength() == 0 || uploadedFile.fileLength() > kMaxImageBytes) {
-				callback(jsonResponse(106, "Image must be between 1 byte and 5 MB", drogon::k413RequestEntityTooLarge));
+			const bool moment = isMomentPhoto(ownerId, requestedName);
+			if (!imageSizeAllowed(uploadedFile.fileLength(), moment)) {
+				callback(jsonResponse(106, moment ? "Moment image must be between 1 byte and 50 MB"
+					: "Image must be between 1 byte and 5 MB", drogon::k413RequestEntityTooLarge));
 				return;
 			}
 			if (uploadedFile.getFileName() != requestedName) {

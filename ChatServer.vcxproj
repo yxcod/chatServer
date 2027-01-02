@@ -233,6 +233,9 @@
     <ClCompile Include="SystemNoticeService.cpp">
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
+    <ClCompile Include="SquareService.cpp">
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
     <ClCompile Include="CircleService.cpp">
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
@@ -382,6 +385,8 @@
     <ClInclude Include="AdminService.h" />
     <ClInclude Include="PointsService.h" />
     <ClInclude Include="SystemNoticeService.h" />
+    <ClInclude Include="SquareService.h" />
+    <ClInclude Include="SquareModel.h" />
     <ClInclude Include="CircleService.h" />
     <ClInclude Include="FlashService.h" />
     <ClInclude Include="PlanService.h" />

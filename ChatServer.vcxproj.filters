@@ -95,6 +95,12 @@
     <ClInclude Include="SystemNoticeService.h">
       <Filter>源文件</Filter>
     </ClInclude>
+    <ClInclude Include="SquareService.h">
+      <Filter>源文件</Filter>
+    </ClInclude>
+    <ClInclude Include="SquareModel.h">
+      <Filter>源文件</Filter>
+    </ClInclude>
     <ClInclude Include="CircleService.h">
       <Filter>源文件</Filter>
     </ClInclude>
@@ -334,6 +340,9 @@
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="SystemNoticeService.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="SquareService.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="CircleService.cpp">
