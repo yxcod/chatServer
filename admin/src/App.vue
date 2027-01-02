@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Square from './Square.vue'
 import Points from './Points.vue'
 import GameAdmin from './GameAdmin.vue'
 import StarShopAdmin from './StarShopAdmin.vue'
@@ -57,6 +58,7 @@ const subtitles: Record<string, string> = {
   reports: '核对举报内容和账号状态，处理结果将写入操作审计',
   users: '查询账号资料，管理登录会话与封禁状态',
   games: '管理各游戏的资源版本、平衡参数与星贝商品',
+  square: '审核公开内容，管理举报、作者和推荐策略',
   shop: '管理主题套装、特效表情和云盘扩容商品，保存后客户端刷新即生效',
   overview: '用户增长与在线情况 · 北京时间',
   penalty: '查看封禁、解封和强制下线记录',
@@ -68,6 +70,7 @@ const nav = [
   { key: 'overview', title: '数据概览', icon: LayoutDashboard },
   { key: 'users', title: '用户管理', icon: UsersRound },
   { key: 'games', title: '在线游戏', icon: Gamepad2 },
+  { key: 'square', title: '星广场', icon: MessagesSquare },
   { key: 'shop', title: '商城管理', icon: ShoppingBag },
   { key: 'recovery', title: '安全码申请', icon: Bell },
   { key: 'reports', title: '举报管理', icon: Flag },
@@ -139,6 +142,7 @@ let seq = 0,
   lastAction = Date.now()
 const security = ref<SafetyState>()
 const gamesRef = ref<InstanceType<typeof GameAdmin>>()
+const squareRef = ref<InstanceType<typeof Square>>()
 const shopRef = ref<InstanceType<typeof StarShopAdmin>>()
 function safetyChanged(data: SafetyState) {
   security.value = { phase: data.phase, generation: data.generation, cleanupError: data.cleanupError }
@@ -321,6 +325,8 @@ async function refresh(auto = false): Promise<void> {
       }
     } else if (key === 'games') {
       gamesRef.value?.load()
+    } else if (key === 'square') {
+      if (!auto) squareRef.value?.load()
     } else if (key === 'shop') {
       shopRef.value?.load()
     } else if (key === 'overview' || key === 'monitor') {
@@ -608,6 +614,7 @@ onUnmounted(() => {
         <template v-if="current === 'safety'">
           <Safety v-if="security" :state="security" @changed="safetyChanged" @failed="fail" @busy="safetyBusy" />
         </template>
+        <Square v-else-if="current === 'square'" ref="squareRef" @failed="fail" />
         <GameAdmin v-else-if="current === 'games'" ref="gamesRef" @failed="fail" />
         <template v-else-if="current === 'shop'">
           <StarShopAdmin ref="shopRef" @failed="fail" />

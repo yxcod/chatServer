@@ -26,6 +26,7 @@
 #include "SystemNoticeService.h"
 #include "PlanService.h"
 #include "CircleService.h"
+#include "SquareService.h"
 #include "FlashService.h"
 #include "DriveService.h"
 #include <trantor/utils/ConcurrentTaskQueue.h>
@@ -473,6 +474,10 @@ void handle(const Value &q, const std::string &cookie, const Callback &cb)
             return reply(cb, 200, out);
         }
     }
+    if (action == "square") {
+        if (safety.phase != 0) throw 423;
+        return reply(cb,200,square::Service::handle(q,owner,true));
+    }
     if (action == "driveProducts") {
         if (safety.phase != 0) throw 423;
         return reply(cb,200,drive::Service::manageProducts(q,owner));
@@ -818,6 +823,21 @@ void install()
         } catch (int status) { data["code"]=status; }
         catch (...) {
             LOG_ERROR << "Flash operation failed; verify flash.sql";
+            data["code"]=503;
+        }
+        reply(cb,200,data);
+    }, {Post});
+    app().registerHandler("/api/square", [](const HttpRequestPtr &req, Callback &&cb) {
+        Value data;
+        try {
+            require(req->body().size() <= 600000);
+            const auto body = req->getJsonObject();
+            require(body != nullptr);
+            data = square::Service::handle(
+                *body, req->attributes()->get<std::string>("verified-actor"));
+        } catch (int status) { data["code"]=status; }
+        catch (...) {
+            LOG_ERROR << "Square operation failed; verify square.sql";
             data["code"]=503;
         }
         reply(cb,200,data);

@@ -1,0 +1,129 @@
+#!/bin/sh
+# Run the actual service in isolation against an in-memory SQL adapter.
+# SQLite does not reproduce MySQL row locks.
+set -eu
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cp SquareService.h SquareModel.h "$tmp"
+sed '/^#include <jdbc/d' SquareService.cpp > "$tmp/square.cpp"
+cat > "$tmp/JPushService.h" <<'CPP'
+struct JPushService { static void pushToUsers(const std::vector<std::string>&,std::string,std::string,const J&){} };
+CPP
+cat > "$tmp/DatabaseConnectionPool.h" <<'CPP'
+#include <sqlite3.h>
+#include <memory>
+#include <iostream>
+#include <cassert>
+#include <string>
+#include <vector>
+
+
+using J=Json::Value;
+using std::string;
+static sqlite3* db;
+static int64_t nowMs=1700000000000;
+static void exec(const char* sql){
+    char* msg=nullptr;
+    if(sqlite3_exec(db,sql,nullptr,nullptr,&msg)!=SQLITE_OK)throw std::runtime_error(msg);
+}
+namespace sql {
+struct ResultSet {
+    sqlite3_stmt* stmt;
+    struct Text{ string s; string asStdString(){return s;} };
+    Text getString(int i){return {reinterpret_cast<const char*>(sqlite3_column_text(stmt,i-1))};}
+    bool isNull(int i){return sqlite3_column_type(stmt,i-1)==SQLITE_NULL;}
+    int64_t getInt64(int i){return sqlite3_column_int64(stmt,i-1);}
+    bool next(){return sqlite3_step(stmt)==SQLITE_ROW;}
+};
+struct PreparedStatement {
+    sqlite3_stmt* stmt=nullptr;
+    PreparedStatement(string q){
+        auto fix=[&](string a,string b){auto p=q.find(a);if(p!=string::npos)q.replace(p,a.size(),b);};
+        fix("CONVERT(r.sessionId USING utf8mb4) COLLATE utf8mb4_unicode_ci","r.sessionId");
+        fix("LEFT(msgContent,128)","substr(msgContent,1,128)");
+        fix("FLOOR((sendTime+28800000)/86400000)","((sendTime+28800000)/86400000)");
+        fix("FLOOR((sendTime+28800000)/86400000)","((sendTime+28800000)/86400000)");
+        if(q.find("UNIX_TIMESTAMP")!=string::npos) q="SELECT "+std::to_string(nowMs);
+        if(q=="SELECT LAST_INSERT_ID()")q="SELECT last_insert_rowid()";
+        if(auto i=q.find(" FOR ");i!=string::npos)q.resize(i);
+        if(sqlite3_prepare_v2(db,q.c_str(),-1,&stmt,nullptr)!=SQLITE_OK)
+            throw std::runtime_error(q+sqlite3_errmsg(db));
+    }
+    ~PreparedStatement(){sqlite3_finalize(stmt);}
+    void setString(int i,const string& s){sqlite3_bind_text(stmt,i,s.c_str(),-1,SQLITE_TRANSIENT);}
+    ResultSet* executeQuery(){return new ResultSet{stmt};}
+    int executeUpdate(){
+        if(sqlite3_step(stmt)!=SQLITE_DONE)throw std::runtime_error(sqlite3_errmsg(db));
+        return sqlite3_changes(db);
+    }
+};
+class Connection{
+public:
+    PreparedStatement* prepareStatement(string q){return new PreparedStatement(q);}
+    void setAutoCommit(bool){exec("BEGIN");}
+    void commit(){exec("COMMIT");}
+    ~Connection(){if(!sqlite3_get_autocommit(db))exec("ROLLBACK");}
+};
+}
+struct DatabaseConnectionPool{
+    static DatabaseConnectionPool instance(){return {};}
+    auto acquire(){return std::make_unique<sql::Connection>();}
+};
+CPP
+cat >> "$tmp/square.cpp" <<'CPP'
+int main(){
+ sqlite3_open(":memory:",&db);
+ exec(R"(
+ CREATE TABLE qx_sq_item(id INTEGER PRIMARY KEY,kind TEXT,owner TEXT,parent INT,stamp INT,state INT,doc TEXT);
+ CREATE TABLE qx_sq_edge(owner TEXT,kind TEXT,target TEXT,val TEXT,stamp INT,PRIMARY KEY(owner,kind,target));
+ CREATE TABLE qx_sq_chunk(asset TEXT,part INT,owner TEXT,post INT,stamp INT,payload TEXT,PRIMARY KEY(asset,part));
+ CREATE TABLE userinfo(userName TEXT,nickName TEXT,avatar TEXT);
+ INSERT INTO userinfo VALUES('a','Alice',''),('b','Bob',''),('c','Carol','');
+ CREATE TABLE userBlock(blockerUserName TEXT,blockedUserName TEXT);
+ )");
+ auto call=[](string actor,string op,J b=J(),int expected=100){
+ b["op"]=op; try{auto out=square::Service::handle(b,actor,actor=="admin");assert(expected==100);return out;}
+ catch(int e){if(e!=expected)std::cerr<<op<<" unexpected "<<e<<" expected "<<expected<<"\n";assert(e==expected);return J();}};
+ J follow;follow["kind"]="follow";follow["target"]="a";follow["val"]="special";call("b","edge",follow);
+ J p;p["category"]="游戏";p["body"]="今天通关";p["nonce"]="one";p["tags"].append("游戏");p["options"].append("选项一");p["options"].append("选项二");
+ auto id=call("a","publish",p)["id"];assert(id.asInt()>0);assert(call("a","publish",p)["id"]==id);
+ assert(call("b","badge")["unread"]==1);assert(call("c","feed")["rows"].size()==1);
+ J ref;ref["id"]=id;J v=ref;v["kind"]="vote";v["choices"].append(0);
+ call("b","act",v);call("b","act",v);assert(call("c","detail",ref)["item"]["votes"]["0"]==1);
+ v["kind"]="like";v["val"]="赞";call("b","act",v);call("b","act",v);
+ assert(call("c","detail",ref)["item"]["likes"]==1);
+ J c=ref;c["body"]="好棒";c["nonce"]="reply";call("b","comment",c);assert(call("a","detail",ref)["rows"].size()==1);
+ J r;r["source"]=id;r["category"]="游戏";r["nonce"]="r";auto rid=call("b","publish",r)["id"];J rt;rt["id"]=rid;
+ assert(call("c","detail",rt)["item"]["original"]["body"]=="今天通关");
+ p["id"]=id;p["private"]=true;p["nonce"]="edit";call("c","publish",p,403);call("a","publish",p);
+ call("c","detail",ref,404);assert(!call("c","detail",rt)["item"].isMember("original"));call("b","detail",ref);
+ call("b","delete",ref,403);call("a","delete",ref);call("b","detail",ref,404);
+ J cfg;cfg["kind"]="post";cfg["reason"]="test";auto config=call("admin","list",cfg)["config"];config["words"].append("禁止");config["review"]=true;cfg["config"]=config;
+ call("admin","config",cfg);J x;x["body"]="禁止";x["category"]="摄影";x["nonce"]="x";call("c","publish",x,422);
+ x["body"]="风景";auto pid=call("c","publish",x)["id"];J a;a["id"]=pid;a["kind"]="approve";a["reason"]="test";call("a","detail",a,404);call("b","moderate",a,400);call("admin","moderate",a);call("a","detail",a);
+ J f;f["target"]="012345678901234567890";f["data"]="YWJj";call("b","upload",f);
+ J file;file["key"]=f["target"];file["type"]="image";file["parts"]=1;x["media"].append(file);x["nonce"]="xx";call("c","publish",x,409);
+ f["id"]=pid;call("b","media",f,404);
+ x["nonce"]="img";auto photo=call("b","publish",x)["id"];f["id"]=photo;
+ call("c","media",f,404);a["id"]=photo;call("admin","moderate",a);
+ assert(call("c","media",f)["data"]=="YWJj");
+ J block;block["target"]="b";block["kind"]="block";block["val"]="1";call("c","edge",block);
+ call("c","media",f,404);block["val"]="";call("c","edge",block);
+ J pref;pref["restricted"]=true;pref["personal"]=false;pref["chosen"].append("游戏");call("c","prefs",pref);
+ call("c","reset");auto prefs=call("c","init")["prefs"];assert(prefs["restricted"]==true&&prefs["personal"]==false&&prefs["chosen"].empty());
+ J report;report["reason"]="spam";report["id"]=photo;call("c","report",report);
+ J reports;reports["kind"]="report";assert(call("admin","list",reports)["rows"].size()==1);
+ J one;one["ids"].append(photo);one["channel"]="recommend";assert(call("a","feed",one)["rows"].size()==1);
+ one["channel"]="city";assert(call("c","feed",one)["rows"].empty());
+ J history;history["channel"]="history";v["kind"]="view";v["id"]=photo;v["val"]="1";call("a","act",v);
+ ++nowMs;v["id"]=pid;call("a","act",v);
+ assert(call("a","feed",history)["rows"][0]["id"]==pid);
+ history["before"]=pid;assert(call("a","feed",history)["rows"][0]["id"]==photo);
+ J ban;ban["target"]="c";ban["val"]="1";ban["kind"]="ban";ban["reason"]="test";call("admin","author",ban);call("c","upload",f,403);
+ J invalid;invalid["kind"]="like";invalid["val"]="arbitrary";invalid["id"]=photo;call("a","act",invalid,400);
+ std::cout<<"square OK\n";sqlite3_close(db);
+}
+CPP
+c++ -std=c++17 -I/opt/homebrew/include -L/opt/homebrew/lib "$tmp/square.cpp" -ljsoncpp -lsqlite3 -o "$tmp/check"
+"$tmp/check"
